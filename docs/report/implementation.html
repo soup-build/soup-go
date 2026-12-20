@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>soup-go: implementation report</title>
+<meta name="claude:search" content="Engineering report on adding Go as a supported language in the Soup build system. Compares how the Go toolchain builds code with how Soup builds code, lays out the soup-go extension design, the phased plan, the risks that block full support and where Soup diverges from native Go. A long-form technical plan with tables and a pipeline diagram.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one reading column with a sticky section rail on wide screens; tables and the pipeline may run wider than the prose. */
+:root {
+  --paper: #f4f6f8;
+  --surface: #ffffff;
+  --ink: #17212b;
+  --ink-soft: #51606f;
+  --rule: #d5dce3;
+  --accent: #00758f;
+  --accent-soft: #e0f1f5;
+  --good: #1f7a4d;
+  --warn: #a35f00;
+  --bad: #b3372f;
+  --good-soft: #e3f3ea;
+  --warn-soft: #fbefd9;
+  --bad-soft: #fae6e4;
+  --font-display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #10161c;
+    --surface: #18212a;
+    --ink: #e6edf3;
+    --ink-soft: #9aa9b8;
+    --rule: #2c3945;
+    --accent: #4fc3dc;
+    --accent-soft: #14323b;
+    --good: #5fc892;
+    --warn: #e6a94a;
+    --bad: #f0877f;
+    --good-soft: #15301f;
+    --warn-soft: #36290f;
+    --bad-soft: #3a1a17;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #10161c;
+  --surface: #18212a;
+  --ink: #e6edf3;
+  --ink-soft: #9aa9b8;
+  --rule: #2c3945;
+  --accent: #4fc3dc;
+  --accent-soft: #14323b;
+  --good: #5fc892;
+  --warn: #e6a94a;
+  --bad: #f0877f;
+  --good-soft: #15301f;
+  --warn-soft: #36290f;
+  --bad-soft: #3a1a17;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.6;
+}
+.page {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 48px;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 40px 24px 96px;
+}
+nav.rail {
+  position: sticky;
+  top: 24px;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+}
+nav.rail .rail-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  margin-bottom: 8px;
+}
+nav.rail a {
+  color: var(--ink-soft);
+  text-decoration: none;
+  padding: 3px 0 3px 12px;
+  border-left: 2px solid var(--rule);
+}
+nav.rail a:hover, nav.rail a:focus-visible { color: var(--accent); border-left-color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main { min-width: 0; display: flex; flex-direction: column; gap: 56px; }
+header.lede { display: flex; flex-direction: column; gap: 14px; }
+.kicker {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; line-height: 1.15; }
+h1 { font-size: clamp(32px, 5vw, 46px); font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 27px; font-weight: 700; }
+h3 { font-size: 18px; font-weight: 500; }
+#status > h3 { margin: 30px 0 10px; }
+#status > .summary { margin-top: 16px; }
+p { margin: 0; max-width: 68ch; }
+.lede p { font-size: 18px; color: var(--ink-soft); }
+section { display: flex; flex-direction: column; gap: 18px; scroll-margin-top: 24px; }
+ul, ol { margin: 0; padding-left: 22px; max-width: 68ch; display: flex; flex-direction: column; gap: 6px; }
+code, pre { font-family: var(--font-mono); font-size: 0.88em; }
+code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
+pre {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+pre code { background: none; padding: 0; }
+.summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+.summary div {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-top: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.summary strong { font-family: var(--font-display); font-size: 16px; }
+.summary span { font-size: 14px; color: var(--ink-soft); }
+.twocol { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.card ul { padding-left: 18px; font-size: 15px; }
+.pipeline-wrap { overflow-x: auto; }
+.pipeline { display: flex; gap: 0; min-width: 760px; align-items: stretch; }
+.stage {
+  flex: 1;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  padding: 14px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  position: relative;
+}
+.stage + .stage { border-left: none; }
+.stage:first-child { border-radius: 8px 0 0 8px; }
+.stage:last-child { border-radius: 0 8px 8px 0; }
+.stage .phase { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.stage .name { font-family: var(--font-display); font-weight: 700; font-size: 16px; }
+.stage .what { font-size: 13.5px; color: var(--ink-soft); line-height: 1.45; }
+.stage.go { background: var(--accent-soft); }
+.legend { font-size: 13px; color: var(--ink-soft); }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 14.5px; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 14px; border-bottom: 1px solid var(--rule); }
+th { font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-soft); font-weight: 500; }
+tr:last-child td { border-bottom: none; }
+td:first-child { font-weight: 600; white-space: nowrap; }
+.pill {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.pill.good { background: var(--good-soft); color: var(--good); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.bad { background: var(--bad-soft); color: var(--bad); }
+.phases { list-style: none; padding: 0; max-width: none; gap: 10px; counter-reset: phase -1; }
+.phases li {
+  counter-increment: phase;
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 16px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 14px 18px;
+}
+.phases li::before {
+  content: "P" counter(phase);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 22px;
+  color: var(--accent);
+}
+.phases .body { display: flex; flex-direction: column; gap: 4px; }
+.phases .body p { font-size: 15px; color: var(--ink-soft); }
+.note {
+  border-left: 3px solid var(--warn);
+  background: var(--warn-soft);
+  padding: 12px 16px;
+  border-radius: 0 8px 8px 0;
+  font-size: 15px;
+  max-width: 72ch;
+}
+footer { font-size: 13px; color: var(--ink-soft); border-top: 1px solid var(--rule); padding-top: 16px; }
+@media (max-width: 860px) {
+  .page { grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 24px 16px 64px; }
+  nav.rail { position: static; flex-direction: row; flex-wrap: wrap; gap: 4px 14px; }
+  nav.rail .rail-title { width: 100%; margin-bottom: 0; }
+  nav.rail a { border-left: none; padding-left: 0; }
+  .phases li { grid-template-columns: 44px minmax(0, 1fr); }
+}
+section > h3 { margin: 30px 0 10px; }
+section > .summary { margin-top: 16px; }
+section > p + p, section > .table-wrap + p, section > pre + p, section > ul + p { margin-top: 12px; }
+section > pre { margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <nav class="rail" aria-label="Sections">
+    <span class="rail-title">Report</span>
+    <a href="#summary">Summary</a>
+    <a href="#results">Results</a>
+    <a href="#layout">What was built</a>
+    <a href="#how">How a build works</a>
+    <a href="#recipe">Recipe</a>
+    <a href="#tests">Test runs</a>
+    <a href="#verify">Verification</a>
+    <a href="#core">Soup core changes</a>
+    <a href="#gaps">Open problems</a>
+    <a href="#diverge">Divergences from Go</a>
+    <a href="#footprint">Changes on this machine</a>
+    <a href="#use">How to use it</a>
+    <a href="#next">What comes next</a>
+  </nav>
+
+  <main>
+    <header class="lede">
+      <span class="kicker">Soup Build · soup-go · implementation report · 20 December 2026</span>
+      <h1>soup-go: first implementation</h1>
+      <p>What was built to make Soup build Go, how it works, what was checked, and what is still wrong. The companion report, <a href="index.html">Go support for Soup Build</a>, holds the review of both build systems and the original plan.</p>
+    </header>
+
+    <section id="summary">
+      <h2>Summary</h2>
+      <div class="summary">
+        <div><strong>cambium builds under Soup</strong><span>All 961 packages of the module, 7 binaries and 92 test binaries, with every compile, assemble, link and test as its own Soup operation.</span></div>
+        <div><strong>91 of 92 test packages pass</strong><span>All 92 pass with native <code>go test</code>. One is built and not run under Soup because it depends on <code>SIGSTOP</code>.</span></div>
+        <div><strong>Same commands as Go</strong><span>Tool command lines for the sample module equal those of <code>go build -a -n</code>, on amd64 and arm64.</span></div>
+        <div><strong>Needs a patched Soup</strong><span>Eighteen fixes to the Soup core, uncommitted in the local checkout. The released client cannot build Go.</span></div>
+      </div>
+      <p>The extension is a Soup build extension written in Wren, in a new local repository, <code>/workspaces/repos/soup-go</code>. The go command loads the package graph; Soup runs everything else. The work was done by a builder agent and two independent review rounds; the reviews judged the extension design stable and found most remaining defects in the Soup core.</p>
+      <p>Compile, assemble, pack and link operations are cached exactly. Test runs are not: caching them depends on what Soup's monitor observes, and that is the weakest part of the result.</p>
+    </section>
+
+    <section id="results">
+      <h2>Results</h2>
+      <h3>The cambium module</h3>
+      <p>Measured on 8 cores with the final patched client. The module is the Go code under <code>mils/code</code>: one <code>go.mod</code>, 1,422 Go files, 744 of them tests.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Build</th><th>Soup with soup-go</th><th>Native Go</th></tr></thead>
+          <tbody>
+            <tr><td>Clean build, binaries and test binaries</td><td>1 min 52 s</td><td>42 s for <code>go build ./...</code> (binaries only)</td></tr>
+            <tr><td>Clean build with test runs</td><td>3 min 15 s, 91 test packages run</td><td>2 min 26 s for <code>go test -short ./...</code></td></tr>
+            <tr><td>Nothing changed, tests built and not run</td><td>about 1 s, no operation runs</td><td>not measured</td></tr>
+            <tr><td>Nothing changed, test runs on</td><td>1 min 11 s, 9 test operations rerun</td><td>not measured; Go caches passing tests</td></tr>
+            </tbody>
+        </table>
+      </div>
+      <p>A clean build plans about 2,470 operations and writes 958 package archives. The first and third rows were measured on an earlier patched client. The native figures were taken once at the start of the work and are a rough reference only.</p>
+      <h3>Samples</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Sample</th><th>What it covers</th><th>Clean build</th></tr></thead>
+          <tbody>
+            <tr><td><code>hello</code></td><td>One main package, standard library compiled in the recipe</td><td>3.1 s</td></tr>
+            <tr><td><code>multi</code></td><td>Two binaries, internal packages, assembly, embeds, in-package and external tests</td><td>6.3 s</td></tr>
+            <tr><td><code>thirdparty</code></td><td>Modules from the module cache</td><td>not timed</td></tr>
+            <tr><td><code>vendored</code></td><td>A <code>vendor</code> directory, a recipe that builds one package of the module</td><td>not timed</td></tr>
+            <tr><td><code>variants</code></td><td>Build tags and a <code>.syso</code> object</td><td>not timed</td></tr>
+            <tr><td><code>options</code></td><td><code>SkipRun</code>, <code>Executables</code>, test arguments, environment and timeout</td><td>not timed</td></tr>
+            <tr><td><code>std</code></td><td>The standard library as its own recipe, 376 archives</td><td>12.7 s</td></tr>
+            <tr><td><code>hello-shared-std</code></td><td>Consumes the archives of <code>std</code>; compiles one package</td><td>0.3 s after <code>std</code></td></tr>
+            </tbody>
+        </table>
+      </div>
+      <p>A rebuild of a sample with nothing changed takes 0.04 s. Sample timings were taken on an earlier patched client.</p>
+    </section>
+
+    <section id="layout">
+      <h2>What was built</h2>
+      <p>A local git repository with 14 commits. Nothing is pushed.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Path</th><th>Contents</th></tr></thead>
+          <tbody>
+            <tr><td><code>code/extension/tasks/</code></td><td>Four Soup tasks: defaults, tool resolution, recipe reading and validation, and the build task.</td></tr>
+            <tr><td><code>code/extension/planner/</code></td><td>The loader template and decoder, naming, import and embed configuration, and the planner. No Soup calls, so it is tested without a toolchain. Tasks and planner together are about 2,250 lines of Wren.</td></tr>
+            <tr><td><code>code/extension-tests/</code></td><td>76 unit tests, about 2,500 lines. <code>run-tests.sh</code> runs them on a small Wren test host in <code>code/test-host/</code>.</td></tr>
+            <tr><td><code>samples/</code></td><td>The eight sample recipes above.</td></tr>
+            <tr><td><code>scripts/e2e.sh</code></td><td>End-to-end checks against the patched client, 26 steps.</td></tr>
+            <tr><td><code>docs/design.md</code></td><td>The working design: every rule the planner follows, the required core fixes and the measured gaps.</td></tr>
+            <tr><td><code>docs/report/</code></td><td>This report and the plan report.</td></tr>
+            <tr><td><code>README.md</code></td><td>Setup and use.</td></tr>
+            </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="how">
+      <h2>How a build works</h2>
+      <p>The rule is that Go owns loading and Soup owns execution. Module resolution, build constraints, embed expansion and test variants come from <code>go list</code> and are never re-implemented. The compiler, assembler and linker are started by Soup.</p>
+      <ol class="phases">
+        <li><div class="body"><h3>Load</h3><p>Generate phase 1 emits one preprocessor operation: <code>go list -e -deps -test</code> with a template that prints one SML entry per package. The network is off, the user's Go settings are ignored, and Go's cache is a scratch directory in the target. A fingerprint of every file path below the package directory is part of the command, so an added, removed or renamed file runs the loader again.</p></div></li>
+        <li><div class="body"><h3>Plan</h3><p>Generate phase 2 decodes the package table and plans operations in pure Wren: an import configuration per package, an embed configuration where needed, and the tool commands. Names are the import path with <code>/</code> turned into <code>,</code> and a test variant marked with <code>@</code>.</p></div></li>
+        <li><div class="body"><h3>Compile</h3><p>One <code>compile</code> operation per package writes the archive. Packages with assembly also get a symbol ABI step, one <code>asm</code> operation per file and a pack step.</p></div></li>
+        <li><div class="body"><h3>Link</h3><p>One <code>link</code> operation per main package and per test binary, with an import configuration that lists the whole closure.</p></div></li>
+        <li><div class="body"><h3>Test</h3><p>Optional. One operation per test binary, started through a small launcher that gives the test an empty home and temp directory.</p></div></li>
+      </ol>
+      <h3>Decisions worth knowing</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Decision</th><th>Reason</th></tr></thead>
+          <tbody>
+            <tr><td>Tools start through <code>/usr/bin/env</code></td><td>Soup operations cannot set environment variables. Every Go tool gets the target OS, architecture and instruction set level this way, and runs without <code>HOME</code> so Go telemetry writes nothing.</td></tr>
+            <tr><td>Pack is a shell script</td><td>Go 1.27 ships no <code>pack</code> tool. The script appends objects to the archive and is byte-identical to <code>go tool pack r</code> on the cases checked. This makes the extension Linux only.</td></tr>
+            <tr><td>Test mains are copied only when changed</td><td><code>go list</code> rewrites the generated test mains on every run. Compiling them in place would relink every test binary whenever the loader runs.</td></tr>
+            <tr><td>Only the standard library is shared</td><td>A <code>std</code> recipe can compile it once for every consumer. Third-party modules are compiled by each consumer, because Go selects one version of each module per main module.</td></tr>
+            <tr><td>The output root lies outside the module</td><td>Otherwise <code>./...</code> walks into the build output.</td></tr>
+            <tr><td>Load errors come from Go</td><td>Unknown imports, cycles and missing modules are printed with the go command&#39;s own text and positions, all at once, and the build stops before planning.</td></tr>
+            </tbody>
+        </table>
+      </div>
+      <h3>Target directory</h3>
+<pre><code>obj/&lt;name&gt;.a              package archive
+obj/&lt;name&gt;.importcfg      imports of the package
+obj/&lt;name&gt;.embedcfg       only with embeds
+obj/&lt;name&gt;.symabis        only with assembly
+obj/&lt;name&gt;.link.importcfg linked entries
+bin/&lt;binary&gt;              main packages
+test/&lt;name&gt;               test binaries
+testmain/&lt;name&gt;.go        copies of the generated test mains
+t/&lt;hash&gt;/                 home directory of a test run
+gocache-list/             scratch cache of the loader</code></pre>
+    </section>
+
+    <section id="recipe">
+      <h2>Recipe</h2>
+      <p>A recipe is one Go module. <code>go.mod</code> stays the source of truth; the recipe adds what Soup needs. All keys other than name, language and version are optional.</p>
+<pre><code>Name: 'cambium'
+Language: 'Go|0'
+Version: 1.0.0
+Packages: [ './...' ]
+Tags: [ ]
+CompilerFlags: [ ]
+LinkerFlags: [ ]
+Run: 'cambium/client/app'
+Executables: { 'cambium/tools/gen': 'cambium-gen' }
+Tests: {
+	Build: true
+	Run: true
+	SkipRun: [ 'cambium/steward/app' ]
+	Arguments: [ '-test.short' ]
+	Timeout: '10m'
+	TempDirectory: '/tmp/'
+	Environment: { NAME: 'value' }
+}</code></pre>
+      <ul>
+        <li>The Debug flavor adds <code>-N -l</code> for packages of the main module. Release matches <code>go build</code>.</li>
+        <li><code>-architecture arm64</code> cross-compiles. Tests are then built and not run.</li>
+        <li><code>Cgo</code>, <code>Race</code>, <code>Coverage</code>, <code>TrimPath</code>, <code>PGO</code> and build modes other than <code>exe</code> are reserved keys and an error when requested.</li>
+        <li>Each consumer needs a hand-written <code>package-lock.sml</code>, because <code>soup restore</code> does not know the Go language.</li>
+      </ul>
+    </section>
+
+    <section id="tests">
+      <h2>Test runs</h2>
+      <p>Test binaries are build outputs, the same as <code>go test -c</code> produces. With <code>Tests.Run</code> each one runs as an operation in its package directory, and the first failure fails the build with the test's output.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Setting</th><th>Value</th><th>Why</th></tr></thead>
+          <tbody>
+            <tr><td><code>HOME</code></td><td><code>&lt;target&gt;/t/&lt;8 hex&gt;/</code>, emptied before and after</td><td>Short and without commas. Tests put these paths into socket addresses and option strings.</td></tr>
+            <tr><td><code>TMPDIR</code></td><td><code>/tmp/sg&lt;8 hex&gt;</code>, mode 700, removed afterwards</td><td>A temp directory under the target broke 10 cambium test packages: unix socket paths passed 107 bytes, and privacy checks rejected group-writable ancestors.</td></tr>
+            <tr><td>Module cache</td><td>The cache of the SDK, proxy off</td><td>A test that runs the go command finds the modules of the build and stays offline.</td></tr>
+            <tr><td>Reserved names</td><td><code>HOME</code>, <code>TMPDIR</code>, <code>PWD</code> cannot be set in the recipe</td><td>The launcher deletes what is in the two directories. It also refuses any directory not shaped like its own.</td></tr>
+            </tbody>
+        </table>
+      </div>
+      <p>The temp directory name is a hash of the real target path and the package, so each flavor, architecture, checkout and user gets its own.</p>
+    </section>
+
+    <section id="verify">
+      <h2>Verification</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Check</th><th>Result</th></tr></thead>
+          <tbody>
+            <tr><td>Unit tests</td><td>76 pass.</td></tr>
+            <tr><td>End-to-end script</td><td>Passes from clean, repeatedly. It asserts that a rebuild with nothing changed runs no operation, that touching a leaf package rebuilds only its dependents and reruns only their tests, that added and removed files take effect in the same build, that a broken test fails the build, and that an arm64 cross build produces arm64 archives and binaries.</td></tr>
+            <tr><td>Command lines against Go</td><td>For <code>samples/multi</code>, the set of compile, assemble and link commands equals that of <code>go build -a -n</code> plus <code>go test -c -a -n</code> after normalizing paths: 219 of 219 on amd64, 211 of 211 on arm64. The remaining differences are the listed divergences.</td></tr>
+            <tr><td>Behaviour against Go</td><td>Sample binaries print the same output as those from <code>go build</code>. A reviewer found the same code size and an identical function symbol table in a Release binary.</td></tr>
+            <tr><td>Incremental rebuilds</td><td>Review round 2 tried about twenty kinds of change on two samples, including edits, added and removed files, tags, flags, embedded files, renamed packages and deleted outputs. Each reran what it had to and the next build was idle.</td></tr>
+            <tr><td>Mutation of the script</td><td>The script was run against five deliberately broken copies of the extension. It now fails on all five.</td></tr>
+            <tr><td>cambium</td><td>A clean build with tests was green on the first attempt on each of the last three patched clients, as run by the builder and directly.</td></tr>
+            </tbody>
+        </table>
+      </div>
+      <h3>Review rounds</h3>
+      <p>Round 1 found three blockers: a build that reported success after an aborted build, monitor exceptions that ended the whole build, and a broken arm64 build. Round 2 confirmed those fixes, then found a 10 ms window in which an interrupt still gave a false success and traced processes that leaked from one operation into the next. All five are fixed and were re-checked with the reviewers' own repro cases. The fixes made after round 2 were not reviewed a third time.</p>
+    </section>
+
+    <section id="core">
+      <h2>Soup core changes</h2>
+      <p>These are uncommitted edits in the local <code>soup</code> checkout: 12 files changed and 2 added, about 570 lines added. Soup's own unit tests pass with them. Two existing tests in <code>build-tests.cpp</code> had their expected file requests extended.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Area</th><th>Change</th><th>Without it</th></tr></thead>
+          <tbody>
+            <tr><td>Language</td><td><code>Go</code> is a known language. <code>swhere</code> finds the Go SDK.</td><td>A Go recipe does not resolve to an extension.</td></tr>
+            <tr><td>Monitor output</td><td>A thread drains standard output and error.</td><td><code>go list</code> hung once it printed more than a pipe buffer.</td></tr>
+            <tr><td>Generator</td><td>Recursive child sets are memoized.</td><td>Graph generation took exponential time on the deep dependency chains of the standard library.</td></tr>
+            <tr><td>Monitor process table</td><td>Tasks are tracked from their first event and removed on exit. Exec from a threaded program resets state.</td><td>Random operations failed in every Go build.</td></tr>
+            <tr><td>Monitor signals</td><td>A fatal signal reports 128 plus the signal. A real <code>SIGTRAP</code> is delivered. A task that dies mid-read is tolerated.</td><td>A test that crashed or trapped ended the whole build.</td></tr>
+            <tr><td>Monitor paths</td><td><code>unlinkat</code> is traced. Paths are resolved against directory handles and the working directory of the task itself. <code>openat2</code> flags are read correctly.</td><td>Temp files stayed recorded as missing and every test reran on every build.</td></tr>
+            <tr><td>Monitor strings</td><td>Short strings at unaligned addresses no longer gain trailing NUL bytes.</td><td>Some deletions never matched the path recorded at creation.</td></tr>
+            <tr><td>Monitor inputs</td><td>Executed programs are observed inputs. Failed writes and deletes are not recorded. Device and kernel paths are ignored.</td><td>A relinked test binary did not rerun its test.</td></tr>
+            <tr><td>Monitor lifetime</td><td>Processes an operation leaves behind are ended with it.</td><td>A leftover daemon was attributed to unrelated later operations.</td></tr>
+            <tr><td>File state</td><td>The package root gets a write time. Write times of the state files Soup writes are re-read after saving. Written files are closed before their time is taken.</td><td>The loader ran on every build, new files took effect one build late, and a few written files looked newer than their operation.</td></tr>
+            <tr><td>Build state</td><td>Results are saved with a regenerated graph and on any exception. Results older than their graph are discarded.</td><td>A failing test could be reported as passing after an aborted or interrupted build.</td></tr>
+            </tbody>
+        </table>
+      </div>
+      <p>The patched client is built into <code>/workspaces/repos/soup/out/run/bin/soup</code>. The installed <code>/usr/bin/soup</code> is unchanged. A rebuild of the client takes about ten minutes and runs Soup's unit tests. The <code>swhere</code> change has its own unit tests but is not part of the patched client; the SDK entry was written by a separate build of <code>swhere</code>.</p>
+    </section>
+
+    <section id="gaps">
+      <h2>Open problems</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Problem</th><th>Severity</th><th>Detail</th></tr></thead>
+          <tbody>
+            <tr><td>Test caching misses a rerun</td><td><span class="pill bad">can be wrong</span></td><td><code>stat</code> and <code>access</code> are not traced. A test that only checks that a file exists is not run again when the file is deleted. <code>go test</code> would run it again.</td></tr>
+            <tr><td>Test caching reruns too much</td><td><span class="pill warn">slow</span></td><td>On cambium 9 test operations run on every build, about 70 s. Six open <code>/tmp</code> itself, which changes whenever any test runs. Three rename a directory with files in it, and the monitor keeps the old names.</td></tr>
+            <tr><td>Stop signals</td><td><span class="pill warn">one package</span></td><td><code>SIGSTOP</code> does not hold a traced child. <code>cambium/steward/app</code> is built and not run for this reason.</td></tr>
+            <tr><td>No blocking</td><td><span class="pill warn">by design today</span></td><td>The Linux monitor records accesses and does not block them. A test can read and write anywhere the user can.</td></tr>
+            <tr><td>Interrupted builds</td><td><span class="pill warn">slow, correct</span></td><td>The next build is correct but redoes what the interrupted build finished. If the interrupt falls right after generation, everything is rebuilt.</td></tr>
+            <tr><td>First failure stops</td><td><span class="pill warn">usability</span></td><td>The first failing test ends the build and hides the others.</td></tr>
+            <tr><td>Load</td><td><span class="pill warn">seen once</span></td><td>Tests run beside compiles and under ptrace. One timing-sensitive cambium test failed once and passed on the next run.</td></tr>
+            <tr><td>Stale outputs</td><td><span class="pill warn">cleanup</span></td><td>Binaries and archives of deleted or renamed packages stay in the target directory.</td></tr>
+            <tr><td>Relocation</td><td><span class="pill warn">CI caches</span></td><td>A target directory copied to another path is accepted as up to date although its recorded paths point at the old place.</td></tr>
+            <tr><td>No early cutoff</td><td><span class="pill warn">slower rebuilds</span></td><td>A recompiled package recompiles everything that imports it, even when its exported interface did not change.</td></tr>
+            <tr><td>cgo</td><td><span class="pill bad">not started</span></td><td>Always off. Files that import <code>C</code> are left out, exactly as with <code>CGO_ENABLED=0</code>.</td></tr>
+            <tr><td>Restore</td><td><span class="pill bad">not started</span></td><td>Locks are written by hand. Third-party modules must already be in the module cache.</td></tr>
+            <tr><td>Windows and arm64 hosts</td><td><span class="pill bad">not started</span></td><td>The pack script and the <code>env</code> launcher are Linux only. Cross-building to arm64 works; building on arm64 is untried.</td></tr>
+            </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="diverge">
+      <h2>Divergences from Go</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Area</th><th><code>go build</code> and <code>go test</code></th><th>soup-go</th></tr></thead>
+          <tbody>
+            <tr><td>Build identity</td><td>Build ID, module and VCS information in the binary</td><td>None. <code>debug.ReadBuildInfo()</code> reports nothing and <code>go version -m</code> lists no modules.</td></tr>
+            <tr><td>Cache</td><td>Global, by content hash</td><td>Per target directory, by time stamp and observed files.</td></tr>
+            <tr><td>Tests</td><td>All packages run, all failures reported, a vet pass first</td><td>First failure stops the build. No vet.</td></tr>
+            <tr><td>Cross-build tests</td><td>Can run with an emulator</td><td>Built, not run.</td></tr>
+            <tr><td>Toolchain</td><td>Can download the version <code>go.mod</code> asks for</td><td>The registered SDK only. A newer <code>go</code> directive is an error.</td></tr>
+            <tr><td>Instruction set level</td><td>From the environment of the user</td><td>Fixed at the default of the toolchain.</td></tr>
+            <tr><td>Compiler concurrency</td><td>Depends on the machine</td><td><code>-c=4</code>; Soup already runs compiles in parallel.</td></tr>
+            <tr><td>Flavors</td><td>None</td><td>Debug disables optimization and inlining in the main module.</td></tr>
+            <tr><td>Telemetry</td><td>Local counters on by default</td><td>Off for every tool.</td></tr>
+            </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="footprint">
+      <h2>Changes on this machine</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Place</th><th>Change</th><th>State</th></tr></thead>
+          <tbody>
+            <tr><td><code>/workspaces/repos/soup-go</code></td><td>New repository with the extension, tests, samples, docs and build output under <code>out/</code></td><td>local commits</td></tr>
+            <tr><td><code>/workspaces/repos/soup</code></td><td>The core changes above, and the patched client under <code>out/run/</code></td><td>uncommitted</td></tr>
+            <tr><td><code>/workspaces/repos/mils</code></td><td><code>root-recipe.sml</code>, <code>code/recipe.sml</code>, <code>code/package-lock.sml</code></td><td>untracked</td></tr>
+            <tr><td><code>/home/vscode/sdk/go1.27.5</code></td><td>Go 1.27.5, not on <code>PATH</code></td><td>installed</td></tr>
+            <tr><td><code>/home/vscode/go/pkg/mod</code></td><td>The modules cambium needs</td><td>downloaded</td></tr>
+            <tr><td><code>~/.soup/local-user-config.sml</code></td><td>SDK entries <code>Go</code> and <code>Nuget</code>; a backup is beside it</td><td>edited</td></tr>
+            <tr><td><code>/tmp</code></td><td>308 stale <code>/tmp/sg&lt;hex&gt;</code> test directories from earlier runs</td><td>deleted</td></tr>
+            </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="use">
+      <h2>How to use it</h2>
+<pre><code># build cambium, with tests
+cd /workspaces/repos/mils/code
+/workspaces/repos/soup/out/run/bin/soup build
+
+# output
+ls /workspaces/repos/soup-go/out/cambium/go/local/cambium/1.0.0/*/bin
+
+# unit tests and end-to-end checks of the extension
+cd /workspaces/repos/soup-go
+./run-tests.sh
+SOUP=/workspaces/repos/soup/out/run/bin/soup ./scripts/e2e.sh</code></pre>
+      <p>Add <code>-flavor Release</code>, <code>-architecture arm64</code> or <code>-v:d</code> (which prints why each operation ran) to <code>soup build</code>. To build without running tests, set <code>Tests.Run</code> to false in <code>mils/code/recipe.sml</code>.</p>
+    </section>
+
+    <section id="next">
+      <h2>What comes next</h2>
+      <ol class="phases">
+        <li><div class="body"><h3>Land the core fixes</h3><p>Split the uncommitted Soup changes into reviewable pieces. The monitor fixes help every language, not only Go.</p></div></li>
+        <li><div class="body"><h3>Make test caching trustworthy</h3><p>Trace <code>stat</code> or feed Go's test log into the inputs, follow renamed directories, and give each operation a private scratch directory.</p></div></li>
+        <li><div class="body"><h3>Environment variables on operations</h3><p>Removes the <code>env</code> launcher and opens the way to Windows, together with a real pack tool.</p></div></li>
+        <li><div class="body"><h3>Restore and shared modules</h3><p>Teach the package service the Go language so locks are generated, then synthesize a recipe per third-party module.</p></div></li>
+        <li><div class="body"><h3>cgo, race, coverage and build information</h3><p>All reserved in the recipe schema and not started.</p></div></li>
+      </ol>
+    </section>
+
+    <footer>Figures come from runs on 20 December 2026 with Go 1.27.5 on linux/amd64, 8 cores. The authoritative detail is <code>docs/design.md</code> in the <code>soup-go</code> repository.</footer>
+  </main>
+</div>
+</body>
+</html>
