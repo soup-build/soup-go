@@ -39,6 +39,14 @@ class ResolveToolsTask is SoupTask {
 			}
 		}
 
+		// Go tools are started through /usr/bin/env, which takes a word with "=" for a
+		// variable assignment and not for the program to run.
+		if (properties["ToolDirectory"].contains("=")) {
+			Fiber.abort(
+				"The Go SDK property ToolDirectory has '=' in its path, which the Go extension " +
+				"does not support: %(properties["ToolDirectory"])")
+		}
+
 		var go = MapExtensions.EnsureTable(activeState, "Go")
 		go["Version"] = properties["Version"]
 		go["GoRoot"] = ResolveToolsTask.EnsureDirectory(properties["GoRoot"])

@@ -61,7 +61,7 @@ class GoLoaderUnitTests {
 				"GOARCH=amd64",
 				"GOAMD64=v1",
 				"SOUP_GO_FINGERPRINT=3:0000abcd",
-				"/bin/sh", "-c", GoLoader.Guard, "sh", "/(TARGET_x)/",
+				"/bin/sh", "-c", GoLoader.Script, "sh", "/(TARGET_x)/",
 				"/go/bin/go",
 				"list",
 				"-e",
@@ -81,9 +81,11 @@ class GoLoaderUnitTests {
 		config["Packages"] = ["./cmd/...", "./internal/..."]
 		var arguments = GoLoader.Arguments(config, "0:0")
 		Assert.ListEqual(
-			["/go/bin/go", "list", "-e", "-deps", "-test", "-tags", "integration,netgo", "-f"],
-			arguments[21..28])
-		Assert.ListEqual(["--", "./cmd/...", "./internal/..."], arguments[30..-1])
+			["/go/bin/go", "list", "-e", "-deps", "-test", "-f"],
+			arguments[21..26])
+		Assert.ListEqual(["--", "./cmd/...", "./internal/..."], arguments[28..-1])
+		// Tags reach every go command of the launcher through GOFLAGS
+		Assert.Equal("GOFLAGS=-buildvcs=false -tags=integration,netgo", arguments[7])
 
 		config["GOARCH"] = "arm64"
 		arguments = GoLoader.Arguments(config, "0:0")
@@ -95,7 +97,8 @@ class GoLoaderUnitTests {
 	Template() {
 		var template = GoLoader.Template("/(PACKAGE_x)/", "/(TARGET_x)/")
 		// A synthesized test main (its source is an absolute path) is marked in the key
-		Assert.True(template.startsWith(
+		Assert.True(template.startsWith("{{if .Error}}#soup-go-error\n{{.Error}}\n#soup-go-end\n{{end}}'{{.ImportPath}}"))
+		Assert.True(template.contains(
 			"'{{.ImportPath}}{{if eq .Name \"main\"}}{{if not .ForTest}}{{if .GoFiles}}" +
 			"{{if eq (slice (index .GoFiles 0) 0 1) \"/\"}}#{{end}}{{end}}{{end}}{{end}}': { Root: "))
 		Assert.True(template.contains("': { Root: '{{urlquery `/(PACKAGE_x)/`}}', Target: '{{urlquery `/(TARGET_x)/`}}', Dir: '{{urlquery .Dir}}', "))
@@ -109,10 +112,21 @@ class GoLoaderUnitTests {
 		Assert.True(template.contains("Deps: [{{if and (eq .Name \"main\") (not .ForTest)}}"))
 		Assert.True(template.contains("DefaultGODEBUG: '{{urlquery .DefaultGODEBUG}}'"))
 		Assert.False(template.contains(",]"))
-		Assert.False(template.contains("\n"))
+		// The only line breaks are around the error of a package that could not be loaded
+		Assert.False(template[template.indexOf("{{end}}'")..-1].contains("\n"))
+		// With or without a module: decides the -lang of a package
+		Assert.True(template.contains("Module: {{if .Module}}true{{else}}false{{end}}, MainModule:"))
+		Assert.False(template.contains("CgoFiles"))
 		// The launcher refuses the paths that would end a raw string of the template
-		Assert.True(GoLoader.Guard.contains("*\\`*)"))
-		Assert.True(GoLoader.Guard.endsWith("shift; exec \"$@\""))
+		var script = GoLoader.Script
+		Assert.True(script.startsWith("case \"$PWD$1\" in *\\`*) "))
+		// ... keeps the answer, reports package errors and an empty answer, and only then
+		// hands the answer on
+		Assert.True(script.contains("\"$go\" \"$@\" > \"$out\" || exit $?; "))
+		Assert.True(script.contains("if grep -q '^#soup-go-error$' \"$out\"; then "))
+		Assert.True(script.contains("if [ ! -s \"$out\" ]; then "))
+		Assert.True(script.contains("uses cgo, which soup-go does not support"))
+		Assert.True(script.endsWith("exit 1; fi; cat \"$out\""))
 	}
 
 	Fingerprint_Stable() {
@@ -182,11 +196,9 @@ class GoLoaderUnitTests {
 				"Target": "\%2Freal\%2Fout\%2F",
 				"Dir": "\%2Freal\%2Fsrc\%2Fp",
 				"DefaultGODEBUG": "a\%3D1",
-				"Error": "",
 				"GoFiles": ["p.go", "\%2Freal\%2Fout\%2Fgocache-list\%2Fab\%2Fabcd-d"],
 				"SFiles": [],
 				"SysoFiles": [],
-				"CgoFiles": [],
 				"EmbedPatterns": ["all\%3Atemplates"],
 				"TestEmbedPatterns": [],
 				"XTestEmbedPatterns": [],
@@ -197,11 +209,9 @@ class GoLoaderUnitTests {
 				"Target": "\%2Freal\%2Fout\%2F",
 				"Dir": "\%2Fgoroot\%2Fsrc\%2Ffmt",
 				"DefaultGODEBUG": "",
-				"Error": "",
 				"GoFiles": ["print.go"],
 				"SFiles": [],
 				"SysoFiles": [],
-				"CgoFiles": [],
 				"EmbedPatterns": [],
 				"TestEmbedPatterns": [],
 				"XTestEmbedPatterns": [],
@@ -212,11 +222,9 @@ class GoLoaderUnitTests {
 				"Target": "\%2Freal\%2Fout\%2F",
 				"Dir": "\%2Freal\%2Fsrc",
 				"DefaultGODEBUG": "",
-				"Error": "",
 				"GoFiles": [],
 				"SFiles": [],
 				"SysoFiles": [],
-				"CgoFiles": [],
 				"EmbedPatterns": [],
 				"TestEmbedPatterns": [],
 				"XTestEmbedPatterns": [],
@@ -245,11 +253,9 @@ class GoLoaderUnitTests {
 			"Dir": "\%2Freal\%2Fsrc\%2Fx",
 			"Name": name,
 			"DefaultGODEBUG": "",
-			"Error": "",
 			"GoFiles": files,
 			"SFiles": [],
 			"SysoFiles": [],
-			"CgoFiles": [],
 			"EmbedPatterns": [],
 			"TestEmbedPatterns": [],
 			"XTestEmbedPatterns": [],

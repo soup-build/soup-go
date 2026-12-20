@@ -26,6 +26,10 @@ class BuildTaskUnitTests {
 		this.Phase2_ConfigurationMismatch()
 		System.print("BuildTaskUnitTests.Phase2_CrossArchitecture")
 		this.Phase2_CrossArchitecture()
+		System.print("BuildTaskUnitTests.Phase2_Aborts")
+		this.Phase2_Aborts()
+		System.print("BuildTaskUnitTests.ExternalArchives")
+		this.ExternalArchives()
 	}
 
 	Setup() {
@@ -76,14 +80,12 @@ class BuildTaskUnitTests {
 			"Target": "\%2Freal\%2Fout\%2F",
 			"SFiles": [],
 			"SysoFiles": [],
-			"CgoFiles": [],
 			"EmbedPatterns": [],
 			"TestEmbedPatterns": [],
 			"XTestEmbedPatterns": [],
 			"EmbedFiles": [],
 			"ImportMap": {},
 			"ForTest": "",
-			"Error": "",
 		}
 		var runtime = {
 			"Dir": "\%2Fgo\%2Fsrc\%2Fruntime",
@@ -149,7 +151,7 @@ class BuildTaskUnitTests {
 				"GOARCH=amd64",
 				"GOAMD64=v1",
 				"SOUP_GO_FINGERPRINT=" + GoLoader.Fingerprint(["go.mod", "main.go", "recipe.sml"]),
-				"/bin/sh", "-c", GoLoader.Guard, "sh", "/(TARGET_hello)/",
+				"/bin/sh", "-c", GoLoader.Script, "sh", "/(TARGET_hello)/",
 				"/go/bin/go",
 				"list",
 				"-e",
@@ -318,5 +320,42 @@ class BuildTaskUnitTests {
 		}
 
 		Assert.Equal("linux/arm64/go1.27.5//go//", SoupTest.sharedState["Build"]["Config"])
+	}
+
+	Phase2_Aborts() {
+		this.SetupPhase2()
+		SoupTest.globalState["Preprocessors"][0]["Result"] = {}
+		Assert.Aborts("The Packages patterns [./...] match no Go packages.") { BuildTask.evaluate() }
+
+		this.SetupPhase2()
+		var preprocessors = SoupTest.globalState["Preprocessors"]
+		preprocessors.add(preprocessors[0])
+		Assert.Aborts("Expected the result of one loader operation, found 2.") { BuildTask.evaluate() }
+
+		this.SetupPhase2()
+		SoupTest.activeState["Build"]["Run"] = "example.com/other"
+		Assert.Aborts("Run names example.com/other, which is not a main package of this build.") { BuildTask.evaluate() }
+	}
+
+	ExternalArchives() {
+		var archives = { "runtime": "/(TARGET_std)/obj/runtime.a" }
+		var globalState = {
+			"Dependencies": {
+				"Runtime": {
+					// Dependencies that are not Go builds, or share nothing, are passed over
+					"no-shared-state": {},
+					"no-build": { "SharedState": {} },
+					"no-archives": { "SharedState": { "Build": { "Config": "other" } } },
+					"std": { "SharedState": { "Build": { "Config": "c", "StandardArchives": archives } } },
+				},
+				"Build": { "tool": { "SharedState": { "Build": { "Config": "x", "StandardArchives": { "fmt": "/x/fmt.a" } } } } },
+			},
+		}
+		Assert.MapEqual(archives, BuildTask.ExternalArchives(globalState, "c"))
+		Assert.MapEqual({}, BuildTask.ExternalArchives({ "Dependencies": {} }, "c"))
+
+		// Archives without a Config cannot be trusted
+		globalState["Dependencies"]["Runtime"]["std"]["SharedState"]["Build"].remove("Config")
+		Assert.Aborts("was built with the Go configuration ''") { BuildTask.ExternalArchives(globalState, "c") }
 	}
 }

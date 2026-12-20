@@ -102,6 +102,16 @@ class GoNamingUnitTests {
 		Assert.False(flat.contains("~"))
 		Assert.Equal(16, flat[(flat.indexOf("@@") + 2)..-1].bytes.count)
 		Assert.False(GoNaming.Flat("example.com/a~0123abcd [example.com/q.test]").contains("@@"))
+		// A cut never splits a character: "é" is two bytes, and with an odd prefix the limit
+		// falls inside one
+		for (prefix in ["a", "ab"]) {
+			var accented = GoNaming.Flat(prefix + "é" * 150)
+			Assert.True(accented.bytes.count <= GoNaming.MaxFlatLength)
+			var head = accented[0...accented.indexOf("@@")]
+			Assert.Equal(prefix + "é" * ((head.bytes.count - prefix.bytes.count) / 2), head)
+			Assert.True(head.bytes.count >= GoNaming.MaxFlatLength - 19)
+		}
+
 		Assert.Equal(16, GoNaming.LongHex("x").bytes.count)
 		Assert.False(GoNaming.LongHex("x")[0...8] == GoNaming.LongHex("x")[8..-1])
 	}
@@ -112,6 +122,13 @@ class GoNamingUnitTests {
 		Assert.Equal("tool", GoNaming.ExecutableName("example.com/tool/v2"))
 		Assert.Equal("v1", GoNaming.ExecutableName("example.com/tool/v1"))
 		Assert.Equal("vx", GoNaming.ExecutableName("example.com/tool/vx"))
+		// As cmd/go: v0, v1 and numbers with a leading zero are names, v2 and up are versions
+		Assert.Equal("v0", GoNaming.ExecutableName("example.com/tool/v0"))
+		Assert.Equal("v01", GoNaming.ExecutableName("example.com/tool/v01"))
+		Assert.Equal("tool", GoNaming.ExecutableName("example.com/tool/v10"))
+		Assert.Equal("tool", GoNaming.ExecutableName("example.com/tool/v9"))
+		Assert.Equal("v", GoNaming.ExecutableName("example.com/tool/v"))
+		Assert.Equal("v2", GoNaming.ExecutableName("v2"))
 		Assert.Equal("main", GoNaming.ExecutableName("main"))
 	}
 

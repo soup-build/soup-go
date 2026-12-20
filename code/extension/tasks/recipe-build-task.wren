@@ -4,6 +4,7 @@
 
 import "soup" for Soup, SoupTask
 import "soup|build-utils:./map-extensions" for MapExtensions
+import "../planner/go-planner" for GoPlanner
 
 /// <summary>
 /// The recipe build task: reads the recipe into the build state, with defaults and validation.
@@ -137,6 +138,11 @@ class RecipeBuildTask is SoupTask {
 		for (name in build["Tests"]["Environment"].keys) {
 			if (name == "" || name.contains("=")) {
 				Fiber.abort("Recipe property Tests.Environment holds an invalid variable name: '%(name)'")
+			}
+
+			if (GoPlanner.ReservedTestEnvironment.contains(name)) {
+				Fiber.abort(
+					"Recipe property Tests.Environment may not set %(name): the build sets it for every test run.")
 			}
 		}
 	}

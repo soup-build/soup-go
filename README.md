@@ -109,7 +109,8 @@ To compile the standard library once for several modules, give it a recipe of it
 code/extension/           the extension: tasks/ talk to Soup, planner/ is pure logic
 code/extension-tests/     unit tests
 code/test/, code/test-host/   a small Wren test runner
-samples/                  hello, multi, thirdparty, variants (build tag, .syso), std, hello-shared-std
+samples/                  hello, multi, thirdparty, variants (build tag, .syso), options (recipe
+                          options, checked by its tests), vendored, std, hello-shared-std
 scripts/e2e.sh            end to end checks
 docs/design.md            the design
 ```
@@ -121,24 +122,28 @@ docs/design.md            the design
 SOUP=/path/to/soup ./scripts/e2e.sh         # builds every sample, checks output and rebuilds
 ```
 
-`e2e.sh` deletes `out/go` first (set `KEEP=1` to keep it). It compares the sample binaries'
-output with binaries built by `go build`, checks that a second build does nothing, that touching a
-file rebuilds only what depends on it, that new source and embedded files are picked up, that
-a failing test fails the build, the Release flavor, a build tag, a `.syso` file, and a cross build
-for the other architecture (ELF machine of every binary, target of every archive).
+`e2e.sh` deletes `out/go` and `out/e2e` first (set `KEEP=1` to keep them). It compares the sample
+binaries' output with binaries built by `go build`, checks that a second build does nothing, that
+touching a file rebuilds only what depends on it, that new source files, embedded files and
+directories are picked up, that a failing test and a package that cannot be loaded fail the build
+with their message, the recipe options (`Executables`, `Tests.*`, from inside a test), a vendor
+directory, the Release flavor, a build tag, a `.syso` file, and a cross build for the other
+architecture (ELF machine of every binary, target of every archive).
 
 ## Limitations
 
 - No cgo (`CGO_ENABLED=0` always), race detector, coverage, PGO, `-trimpath`, or build modes other
-  than `exe`. A package with cgo files fails the build with a message naming it.
+  than `exe`. Files that import "C" are left out, as `CGO_ENABLED=0 go build` leaves them out;
+  when that leaves no package at all the build fails and names the packages that use cgo.
 - Binaries carry no module or VCS information: `runtime/debug.ReadBuildInfo()` reports `ok ==
   false`. They have no build ID either, so they are not byte-identical to `go build`'s.
 - Tests: the first failing test binary stops the build (`go test` runs them all); there is no vet
   step; a passing test reruns only when its binary or a file it read changes.
-- Tests get an empty `HOME` below the target directory, a `TMPDIR` of their own below `/tmp/`
-  (`/tmp/sg<hash>`, emptied before every run, not removed by cleaning the output;
-  `Tests.TempDirectory` changes the base), the build's module cache and no network
-  (`GOPROXY=off`). Tests that need Docker, a
+- Tests get a `HOME` below the target directory and a `TMPDIR` of their own below `/tmp/`
+  (`/tmp/sg<hash>`; `Tests.TempDirectory` changes the base). Both are emptied before and after
+  every run, and the `TMPDIR` only exists while the test runs. They also get the build's module
+  cache and no network (`GOPROXY=off`). `Tests.Environment` cannot set `HOME`, `TMPDIR` or
+  `PWD`. Tests that need Docker, a
   real home directory or other machine state fail or have to be listed under `Tests.SkipRun`.
 - Tests only run when the target architecture is the machine's own; a cross build builds them.
 - A module with a `vendor` directory is built from it, as `go build` does. Workspaces

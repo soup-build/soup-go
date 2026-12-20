@@ -116,6 +116,26 @@ class RecipeBuildTaskUnitTests {
 		Assert.Aborts("Tests.Build must be true or false") { this.Evaluate({ "Tests": { "Build": "yes" } }) }
 		Assert.Aborts("Tests.Run needs Tests.Build") { this.Evaluate({ "Tests": { "Run": true } }) }
 		Assert.Aborts("Tests.Timeout must be a duration") { this.Evaluate({ "Tests": { "Timeout": 10 } }) }
+		// TempDirectory: a directory always ends in a separator, '' stays ''
+		Assert.Equal("/var/tmp/", this.Evaluate({ "Tests": { "TempDirectory": "/var/tmp" } })["Tests"]["TempDirectory"])
+		Assert.Equal("/var/tmp/", this.Evaluate({ "Tests": { "TempDirectory": "/var/tmp/" } })["Tests"]["TempDirectory"])
+		Assert.Equal("", this.Evaluate({ "Tests": { "TempDirectory": "" } })["Tests"]["TempDirectory"])
+		Assert.Aborts("Tests.TempDirectory must be an absolute directory") {
+			this.Evaluate({ "Tests": { "TempDirectory": 5 } })
+		}
+
+		// Environment: what the launcher cleans cannot be redirected, the rest can be set
+		for (name in ["HOME", "TMPDIR", "PWD"]) {
+			Assert.Aborts("Tests.Environment may not set %(name)") {
+				this.Evaluate({ "Tests": { "Environment": { name: "/x" } } })
+			}
+		}
+
+		Assert.MapEqual(
+			{ "PATH": "/opt/bin", "GOPROXY": "direct", "tmpdir": "x" },
+			this.Evaluate({ "Tests": { "Environment": { "PATH": "/opt/bin", "GOPROXY": "direct", "tmpdir": "x" } } })["Tests"]["Environment"])
+		Assert.Aborts("invalid variable name") { this.Evaluate({ "Tests": { "Environment": { "": "1" } } }) }
+
 		Assert.Aborts("Tests.TempDirectory must be an absolute directory") {
 			this.Evaluate({ "Tests": { "TempDirectory": "relative/tmp" } })
 		}

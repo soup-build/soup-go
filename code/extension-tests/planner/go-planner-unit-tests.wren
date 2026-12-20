@@ -2,6 +2,7 @@
 // Copyright (c) Soup. All rights reserved.
 // </copyright>
 
+import "../../extension/planner/go-naming" for GoNaming
 import "../../extension/planner/go-operation" for GoOperation
 import "../../extension/planner/go-planner" for GoPlanner
 import "../../test/assert" for Assert
@@ -47,8 +48,12 @@ class GoPlannerUnitTests {
 		this.CrossArchitecture()
 		System.print("GoPlannerUnitTests.ScratchNames")
 		this.ScratchNames()
-		System.print("GoPlannerUnitTests.Validate")
-		this.Validate()
+		System.print("GoPlannerUnitTests.Test_Script")
+		this.Test_Script()
+		System.print("GoPlannerUnitTests.Language")
+		this.Language()
+		System.print("GoPlannerUnitTests.ShortNames_Collision")
+		this.ShortNames_Collision()
 		System.print("GoPlannerUnitTests.Deterministic")
 		this.Deterministic()
 		System.print("GoPlannerUnitTests.Launcher")
@@ -89,10 +94,10 @@ class GoPlannerUnitTests {
 			"GoVersion": "1.25",
 			"ForTest": "",
 			"TestMain": false,
+			"Module": true,
 			"GoFiles": ["%(name).go"],
 			"SFiles": [],
 			"SysoFiles": [],
-			"CgoFiles": [],
 			"EmbedPatterns": [],
 			"TestEmbedPatterns": [],
 			"XTestEmbedPatterns": [],
@@ -101,7 +106,6 @@ class GoPlannerUnitTests {
 			"ImportMap": {},
 			"Deps": [],
 			"DefaultGODEBUG": "",
-			"Error": "",
 		}
 		for (entry in overrides) package[entry.key] = entry.value
 		return package
@@ -110,6 +114,7 @@ class GoPlannerUnitTests {
 	Standard(name, overrides) {
 		var package = this.Package("/go/src/%(name)", name.split("/")[-1], {
 			"Standard": true,
+			"Module": false,
 			"MainModule": false,
 			"GoVersion": "",
 		})
@@ -718,7 +723,8 @@ class GoPlannerUnitTests {
 				"GOPROXY=off",
 				"ALPHA=first",
 				"ZED=last",
-				"/bin/sh", "-c", "rm -rf \"$TMPDIR\" && mkdir -m 700 \"$TMPDIR\" && exec \"$@\"", "sh",
+				// The launcher is told its two directories; it does not read the environment
+				"/bin/sh", "-c", GoPlanner.TestScript, "sh", "/out/t/99d05877/", "/tmp/sg48884aa6",
 				"/out/test/m,textutil.test",
 				"-test.paniconexit0",
 				"-test.timeout=2m",
@@ -737,8 +743,75 @@ class GoPlannerUnitTests {
 		run = this.Find(plan, "Test m/textutil")
 		Assert.Equal("TMPDIR=/out/t/99d05877/", run.Arguments[2])
 		Assert.Equal("HOME=/out/t/99d05877/", run.Arguments[3])
-		// The directory operation makes it: no shell
-		Assert.False(run.Arguments.contains("/bin/sh"))
+		// The launcher empties HOME and has no second directory to make
+		var shell = run.Arguments.indexOf("/bin/sh")
+		Assert.ListEqual(
+			["/bin/sh", "-c", GoPlanner.TestScript, "sh", "/out/t/99d05877/", "", "/out/test/m,textutil.test"],
+			run.Arguments[shell..(shell + 6)])
+
+		// The variables the launcher's directories come from cannot be set by the recipe ...
+		for (name in ["HOME", "TMPDIR", "PWD"]) {
+			config["TestsEnvironment"] = { name: "/somewhere/else" }
+			Assert.Aborts("Tests.Environment may not set %(name)") { GoPlanner.new(config).Plan(this.TestPackages()) }
+		}
+
+		// ... the others can: the later assignment wins in env
+		config["TestsEnvironment"] = { "PATH": "/opt/bin:/usr/bin", "GOPROXY": "direct", "GOMODCACHE": "/other" }
+		run = this.Find(GoPlanner.new(config).Plan(this.TestPackages()), "Test m/textutil")
+		var arguments = run.Arguments
+		Assert.True(arguments.indexOf("PATH=/opt/bin:/usr/bin") > arguments.indexOf("PATH=/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"))
+		Assert.True(arguments.indexOf("GOPROXY=direct") > arguments.indexOf("GOPROXY=off"))
+		Assert.True(arguments.indexOf("GOMODCACHE=/other") > arguments.indexOf("GOMODCACHE=/mod"))
+		Assert.True(arguments.indexOf("GOMODCACHE=/other") < arguments.indexOf("/bin/sh"))
+	}
+
+	Test_Script() {
+		var script = GoPlanner.TestScript
+		// Directories come from the arguments and are checked for their shape
+		Assert.True(script.startsWith("home=$1 tmp=$2; shift 2; "))
+		Assert.False(script.contains("$TMPDIR"))
+		Assert.False(script.contains("$HOME"))
+		Assert.True(script.contains("case \"$home\" in /*/t/*/) hex \"${h##*/t/}\" || refuse \"$home\";; *) refuse \"$home\";; esac; "))
+		Assert.True(script.contains("case \"$tmp\" in /*/sg*) hex \"${tmp##*/sg}\" || refuse \"$tmp\";; *) refuse \"$tmp\";; esac; "))
+		// Read-only leftovers are removed, the directory is made private and not reused
+		Assert.True(script.contains("chmod -R u+w \"$tmp\" 2>/dev/null; rm -rf \"$tmp\" || return 1; "))
+		Assert.True(script.contains("mkdir -m 700 \"$tmp\" || exit 125; "))
+		Assert.False(script.contains("mkdir -p"))
+		// The test is a child: clean up after it and pass its status on
+		Assert.True(script.endsWith("\"$@\"; status=$?; clean; exit $status"))
+		Assert.False(script.contains("exec "))
+	}
+
+	Language() {
+		// The go directive of the module; 1.16 for a module without one; the toolchain's
+		// version for the standard library and for a package outside any module
+		var packages = {
+			"m/a": this.Package("/src/a", "a", { "GoVersion": "1.21.3" }),
+			"old/b": this.Package("/mod/old/b", "b", { "MainModule": false, "GoVersion": "" }),
+			"loose/c": this.Package("/src/vendor/loose/c", "c", { "MainModule": false, "Module": false, "GoVersion": "" }),
+			"runtime": this.Standard("runtime", {}),
+		}
+		var plan = GoPlanner.new(this.Config()).Plan(packages)
+		Assert.True(this.Find(plan, "Compile m/a").Arguments.contains("-lang=go1.21"))
+		Assert.True(this.Find(plan, "Compile old/b").Arguments.contains("-lang=go1.16"))
+		Assert.True(this.Find(plan, "Compile loose/c").Arguments.contains("-lang=go1.27"))
+		Assert.True(this.Find(plan, "Compile runtime").Arguments.contains("-lang=go1.27"))
+		Assert.Equal("1.27", GoPlanner.LanguageVersion("1.27rc1"))
+		Assert.Equal("1.9", GoPlanner.LanguageVersion("1.9"))
+	}
+
+	ShortNames_Collision() {
+		// Two names with the same eight digits both get sixteen, the others keep eight
+		var weak = Fn.new {|value| value.contains("twin") ? "0000aaaa" : GoNaming.Hex(GoNaming.Checksum(value)) }
+		var names = GoPlanner.ShortNames(["m/twin1.test", "m/other.test", "m/twin2.test"], "/real/out/", weak)
+		Assert.Equal(GoNaming.LongHex("/real/out/m,twin1.test"), names["m/twin1.test"])
+		Assert.Equal(GoNaming.LongHex("/real/out/m,twin2.test"), names["m/twin2.test"])
+		Assert.False(names["m/twin1.test"] == names["m/twin2.test"])
+		Assert.Equal(16, names["m/twin1.test"].bytes.count)
+		Assert.Equal(8, names["m/other.test"].bytes.count)
+		// The same in any order
+		var reversed = GoPlanner.ShortNames(["m/twin2.test", "m/twin1.test"], "/real/out/", weak)
+		Assert.Equal(names["m/twin1.test"], reversed["m/twin1.test"])
 	}
 
 	Test_SkipRun() {
@@ -930,27 +1003,6 @@ class GoPlannerUnitTests {
 		Assert.False(names["m/a.test"] == names["m/b.test"])
 		Assert.Equal(8, names["m/a.test"].bytes.count)
 		Assert.Equal(names["m/a.test"], GoPlanner.ShortNames(["m/a.test"], "/real/out/")["m/a.test"])
-	}
-
-	Validate() {
-		var packages = {
-			"m/bad": this.Package("/src/bad", "bad", { "Error": "no Go files in /src/bad" }),
-			// What `go list -e` prints for an import that cannot be found
-			"nosuch.example/pkg": this.Package("", "", {
-				"GoFiles": [],
-				"MainModule": false,
-				"Error": "no required module provides package nosuch.example/pkg; to add it:\n\tgo get nosuch.example/pkg",
-			}),
-			"m/cgo": this.Package("/src/cgo", "cgo", { "CgoFiles": ["c.go"] }),
-			"m/ok": this.Package("/src/ok", "ok", {}),
-		}
-		var fiber = Fiber.new { GoPlanner.new(this.Config()).Plan(packages) }
-		fiber.try()
-		Assert.True(fiber.error.startsWith("Go packages cannot be built:\n"))
-		Assert.True(fiber.error.contains("m/bad: no Go files in /src/bad"))
-		Assert.True(fiber.error.contains("nosuch.example/pkg: no required module provides package nosuch.example/pkg"))
-		Assert.True(fiber.error.contains("m/cgo: uses cgo, which is not supported"))
-		Assert.False(fiber.error.contains("m/ok"))
 	}
 
 	Deterministic() {

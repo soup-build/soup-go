@@ -81,8 +81,9 @@ class GoNaming {
 		for (i in 1...bytes.count) {
 			if (bytes[i] < 0x30 || bytes[i] > 0x39) return false
 		}
-		// v0 and v1 are not major version suffixes
-		return !(bytes.count == 2 && bytes[1] < 0x32)
+		// As cmd/go: no leading zero (v0, v01), and v1 is not a major version suffix
+		if (bytes[1] == 0x30) return false
+		return !(bytes.count == 2 && bytes[1] == 0x31)
 	}
 
 	/// <summary>

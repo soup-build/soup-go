@@ -17,6 +17,8 @@ class ResolveToolsTaskUnitTests {
 		this.MissingSDK()
 		System.print("ResolveToolsTaskUnitTests.MissingProperty")
 		this.MissingProperty()
+		System.print("ResolveToolsTaskUnitTests.EqualsInToolDirectory")
+		this.EqualsInToolDirectory()
 	}
 
 	Properties() {
@@ -29,6 +31,15 @@ class ResolveToolsTaskUnitTests {
 			"OS": "linux",
 			"Arch": "amd64",
 		}
+	}
+
+	EqualsInToolDirectory() {
+		// /usr/bin/env would read such a tool path as a variable assignment
+		SoupTest.initialize()
+		var properties = this.Properties()
+		properties["ToolDirectory"] = "/sdk/a=b/pkg/tool/linux_amd64/"
+		SoupTest.globalState["SDKs"] = [{ "Name": "Go", "Properties": properties }]
+		Assert.Aborts("ToolDirectory has '=' in its path") { ResolveToolsTask.evaluate() }
 	}
 
 	Resolve() {

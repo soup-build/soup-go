@@ -155,7 +155,6 @@ class GoPlanner {
 	///   StandardArchives  import path -> archive, for standard library packages built here
 	/// </summary>
 	Plan(packages) {
-		GoPlanner.Validate(packages)
 
 		_packages = packages
 		_operations = []
@@ -282,16 +281,23 @@ class GoPlanner {
 	}
 
 	static ShortNames(keys, prefix) {
+		return GoPlanner.ShortNames(keys, prefix) {|value| GoNaming.Hex(GoNaming.Checksum(value)) }
+	}
+
+	/// <summary>
+	/// With the function that gives the eight digits of a name, for tests.
+	/// </summary>
+	static ShortNames(keys, prefix, hash) {
 		var counts = {}
 		for (key in keys) {
-			var short = GoNaming.Hex(GoNaming.Checksum(prefix + GoNaming.Flat(key)))
+			var short = hash.call(prefix + GoNaming.Flat(key))
 			counts[short] = (counts[short] || 0) + 1
 		}
 
 		var names = {}
 		for (key in keys) {
 			var value = prefix + GoNaming.Flat(key)
-			var short = GoNaming.Hex(GoNaming.Checksum(value))
+			var short = hash.call(value)
 			names[key] = counts[short] > 1 ? GoNaming.LongHex(value) : short
 		}
 
@@ -299,24 +305,13 @@ class GoPlanner {
 	}
 
 	/// <summary>
-	/// Fail with one message naming every package that cannot be built: the ones the go
-	/// command could not load (the loader runs `go list -e`), and the ones using cgo.
+	/// The -lang of a package, as cmd/go chooses it: the go directive of its module ("1.16"
+	/// when the module has none), or the version of the toolchain for the standard library
+	/// and for a package that belongs to no module.
 	/// </summary>
-	static Validate(packages) {
-		var problems = []
-		for (entry in packages) {
-			var package = entry.value
-			if (package["Error"] != "") {
-				problems.add("%(entry.key): %(package["Error"])")
-			} else if (package["CgoFiles"].count > 0) {
-				problems.add("%(entry.key): uses cgo, which is not supported")
-			}
-		}
-
-		if (problems.count > 0) {
-			var shown = problems.count > 20 ? problems[0...20] + ["... and %(problems.count - 20) more"] : problems
-			Fiber.abort("Go packages cannot be built:\n" + shown.join("\n"))
-		}
+	Language_(package) {
+		if (package["Standard"] || !package["Module"]) return _languageVersion
+		return GoPlanner.LanguageVersion(package["GoVersion"])
 	}
 
 	SymabisIncludeDirectory_ { _objectDirectory + "symabis-include/" }
@@ -464,7 +459,7 @@ class GoPlanner {
 			"-o", compileOutput,
 			"-trimpath", trimPath,
 			"-p", packagePath,
-			"-lang=go" + (standard ? _languageVersion : GoPlanner.LanguageVersion(package["GoVersion"])),
+			"-lang=go" + this.Language_(package),
 		]
 		if (standard) arguments.add("-std")
 		if (!needsPack && !(standard && GoPlanner.IncompleteStandardPackages_.containsKey(importPath))) {
@@ -664,6 +659,13 @@ class GoPlanner {
 			temporary = base + "sg" + _temporaryNames[key]
 		}
 
+		var environment = _config["TestsEnvironment"]
+		for (name in GoPlanner.ReservedTestEnvironment) {
+			if (environment.containsKey(name)) {
+				Fiber.abort("Tests.Environment may not set %(name): the build sets it for every test run.")
+			}
+		}
+
 		var arguments = [
 			"PWD=" + package["Dir"],
 			"PATH=" + _goRoot + "bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -672,17 +674,13 @@ class GoPlanner {
 			"GOMODCACHE=" + GoPlanner.TrimSeparator_(_config["ModCache"]),
 			"GOPROXY=off",
 		]
-		var environment = _config["TestsEnvironment"]
 		for (name in GoNaming.Sort(environment.keys.toList)) {
 			arguments.add(name + "=" + environment[name])
 		}
 
-		if (base != "") {
-			// Nothing but the test itself may write outside the target directory, so the
-			// directory is made here and not by the operation that makes all the others.
-			arguments.addAll(["/bin/sh", "-c", GoPlanner.TestScript, "sh"])
-		}
-
+		// The launcher gets the two directories as arguments of its own: what it removes
+		// never comes from the environment.
+		arguments.addAll(["/bin/sh", "-c", GoPlanner.TestScript, "sh", scratch, base == "" ? "" : temporary])
 		arguments.add(executable)
 		arguments.add("-test.paniconexit0")
 		arguments.add("-test.timeout=" + _config["TestsTimeout"])
@@ -698,12 +696,40 @@ class GoPlanner {
 	}
 
 	/// <summary>
-	/// Gives a test run an empty temporary directory, private to the user, and runs the test.
-	/// What an earlier run left behind is removed first. mkdir without -p: when the name is
-	/// taken and could not be removed (somebody else's directory), the operation fails
-	/// instead of using it.
+	/// Variables of a test run that Tests.Environment may not set. HOME and TMPDIR are
+	/// directories the launcher empties and removes; PWD has to be the working directory.
+	/// Everything else may be overridden, PATH, GOMODCACHE and GOPROXY included.
 	/// </summary>
-	static TestScript { "rm -rf \"$TMPDIR\" && mkdir -m 700 \"$TMPDIR\" && exec \"$@\"" }
+	static ReservedTestEnvironment { ["HOME", "PWD", "TMPDIR"] }
+
+	/// <summary>
+	/// The launcher of a test run: sh -c <script> sh <home> <temporary or ""> <test> [arguments].
+	///
+	/// It empties the HOME directory of the test, removes its temporary directory and makes
+	/// that again with mode 700, runs the test, cleans both the same way again and exits with
+	/// the status of the test (128 + n when signal n ended it). Nothing of a run is left for
+	/// the next one, and nothing stays in the shared temporary directory.
+	///
+	/// - The directories are arguments, not $HOME and $TMPDIR, and the script only touches
+	///   names of the shape the planner gives them (".../t/<hex>/", "/.../sg<hex>", 8 or 16
+	///   digits): whatever reaches it, it cannot be made to remove something else.
+	/// - chmod before removing: Go tests leave read-only trees (module caches).
+	/// - mkdir without -p: when the name is taken and could not be removed (somebody else's
+	///   directory, or a link, in a shared /tmp), the operation fails instead of using it.
+	/// - Exit status 125 is the launcher's own failure.
+	/// </summary>
+	static TestScript {
+		return "home=$1 tmp=$2; shift 2; " +
+			"hex() { case \"$1\" in \"\"|*[!0-9a-f]*) return 1;; esac; [ ${#1} -eq 8 ] || [ ${#1} -eq 16 ]; }; " +
+			"refuse() { echo \"soup-go: not a test directory of this build, refusing to clean it: $1\" >&2; exit 125; }; " +
+			"h=${home\%/}; case \"$home\" in /*/t/*/) hex \"${h##*/t/}\" || refuse \"$home\";; *) refuse \"$home\";; esac; " +
+			"if [ -n \"$tmp\" ]; then case \"$tmp\" in /*/sg*) hex \"${tmp##*/sg}\" || refuse \"$tmp\";; *) refuse \"$tmp\";; esac; fi; " +
+			"clean() { chmod -R u+w \"$home\" 2>/dev/null; find \"$home\" -mindepth 1 -delete || return 1; " +
+			"if [ -n \"$tmp\" ]; then [ -L \"$tmp\" ] || chmod -R u+w \"$tmp\" 2>/dev/null; rm -rf \"$tmp\" || return 1; fi; }; " +
+			"clean || exit 125; " +
+			"if [ -n \"$tmp\" ]; then mkdir -m 700 \"$tmp\" || exit 125; fi; " +
+			"\"$@\"; status=$?; clean; exit $status"
+	}
 
 	SkipRun_(importPath) {
 		for (pattern in _config["TestsSkipRun"]) {

@@ -18,7 +18,6 @@ class GoLoader {
 		"GoFiles",
 		"SFiles",
 		"SysoFiles",
-		"CgoFiles",
 		"EmbedPatterns",
 		"TestEmbedPatterns",
 		"XTestEmbedPatterns",
@@ -35,13 +34,17 @@ class GoLoader {
 	/// only accepts files under the package directory when they are named through the macro.
 	/// So the macros are written into the template: what comes back in Root and Target is what
 	/// they stand for, and Decode can translate the loader's paths back. They are written as
-	/// Go raw strings, which is why the launcher refuses a path with a back quote (Guard).
+	/// Go raw strings, which is why the launcher refuses a path with a back quote (Script).
 	///
 	/// The main package `go list -test` synthesizes for a test binary has the import path
 	/// "p.test", and so has a hand written main package in a directory named "p.test". The
 	/// synthesized one is recognised by its single source file, an absolute path into the Go
 	/// cache, and gets "#" appended to its key (no import path contains one); Decode takes it
 	/// off again and reports the clash.
+	///
+	/// A package the go command could not load is listed with an error (go list -e). For
+	/// those the template prints the error between two marker lines, as the go command words
+	/// it - position, import stack and all. The launcher looks for the markers (Script).
 	/// </summary>
 	static Template(packageDirectory, targetDirectory) {
 		var fields = [
@@ -50,6 +53,7 @@ class GoLoader {
 			"Dir: '{{urlquery .Dir}}'",
 			"Name: '{{.Name}}'",
 			"Standard: {{.Standard}}",
+			"Module: {{if .Module}}true{{else}}false{{end}}",
 			"MainModule: {{if .Module}}{{.Module.Main}}{{else}}false{{end}}",
 			"GoVersion: '{{if .Module}}{{.Module.GoVersion}}{{end}}'",
 			"ForTest: '{{.ForTest}}'",
@@ -67,13 +71,19 @@ class GoLoader {
 		fields.add(
 			"Deps: [{{if and (eq .Name \"main\") (not .ForTest)}}%(GoLoader.ListTemplate_(".Deps", "print")){{end}}]")
 		fields.add("DefaultGODEBUG: '{{urlquery .DefaultGODEBUG}}'")
-		fields.add("Error: '{{if .Error}}{{urlquery .Error.Err}}{{end}}'")
 
 		var generated =
 			"{{if eq .Name \"main\"}}{{if not .ForTest}}{{if .GoFiles}}" +
 			"{{if eq (slice (index .GoFiles 0) 0 1) \"/\"}}%(GoLoader.TestMainMark){{end}}{{end}}{{end}}{{end}}"
-		return "'{{.ImportPath}}%(generated)': { " + fields.join(", ") + " }"
+		var error = "{{if .Error}}%(GoLoader.ErrorBegin)\n{{.Error}}\n%(GoLoader.ErrorEnd)\n{{end}}"
+		return error + "'{{.ImportPath}}%(generated)': { " + fields.join(", ") + " }"
 	}
+
+	/// <summary>
+	/// The lines the template prints before and after the error of a package.
+	/// </summary>
+	static ErrorBegin { "#soup-go-error" }
+	static ErrorEnd { "#soup-go-end" }
 
 	/// <summary>
 	/// What the template appends to the key of a synthesized test main.
@@ -81,16 +91,39 @@ class GoLoader {
 	static TestMainMark { "#" }
 
 	/// <summary>
-	/// A shell script in front of the go command: it stops with a message when the package
-	/// directory (the working directory) or "$1", the target directory, has a back quote in
-	/// its path, which would end the raw strings of the template early; otherwise it runs
-	/// the rest of its arguments.
+	/// The launcher of the loader: sh -c <script> sh <target directory> <go> list ... -- <patterns>.
+	/// It runs the go command in the package directory (the working directory), keeps what it
+	/// prints in <target>packages.sml, and prints that only when it is a complete answer:
+	///
+	/// - A back quote in the path of the package or target directory would end the raw
+	///   strings of the template early: refused before anything runs.
+	/// - Packages listed with an error: the errors are printed, in the go command's words,
+	///   and the operation fails. They are the last thing in the output of the build.
+	/// - No package at all: `go build` only warns. Here it is an error, and the go command is
+	///   asked once more, with cgo on, which of the packages have cgo files: with cgo off (as
+	///   this extension always builds) a package made of cgo files only is not a package.
 	/// </summary>
-	static Guard {
+	static Script {
 		return "case \"$PWD$1\" in *\\`*) " +
 			"echo \"soup-go: the package or target directory has a back quote in its path, " +
 			"which the Go extension does not support: $PWD $1\" >&2; exit 1;; esac; " +
-			"shift; exec \"$@\""
+			"out=\"$1\"packages.sml; go=$2; shift 2; " +
+			"\"$go\" \"$@\" > \"$out\" || exit $?; " +
+			"if grep -q '^%(GoLoader.ErrorBegin)$' \"$out\"; then " +
+			"echo 'soup-go: Go packages cannot be loaded:' >&2; " +
+			"sed -n '/^%(GoLoader.ErrorBegin)$/,/^%(GoLoader.ErrorEnd)$/p' \"$out\" | grep -v '^#soup-go-' >&2; " +
+			"exit 1; fi; " +
+			"if [ ! -s \"$out\" ]; then " +
+			"while [ \"$1\" != -- ]; do shift; done; shift; " +
+			"echo \"soup-go: the Packages patterns match no Go packages: $*\" >&2; " +
+			"CGO_ENABLED=1 \"$go\" list -e -f '%(GoLoader.CgoTemplate)' -- \"$@\" >&2; " +
+			"exit 1; fi; " +
+			"cat \"$out\""
+	}
+
+	static CgoTemplate {
+		return "{{if .CgoFiles}}{{.ImportPath}}: uses cgo, which soup-go does not support " +
+			"(built with CGO_ENABLED=0, nothing is left of it): {{join .CgoFiles \" \"}}{{end}}"
 	}
 
 	static ListTemplate_(field, function) {
@@ -108,14 +141,15 @@ class GoLoader {
 	///
 	/// There is no -mod flag: the go command then does what `go build` does, it refuses to
 	/// change go.mod (-mod=readonly), or uses the vendor directory when the module has one
-	/// (-mod=vendor).
+	/// (-mod=vendor). Build tags are in GOFLAGS so that every go command of the launcher
+	/// gets them.
 	/// </summary>
 	static Environment(config, cache) {
 		return GoLoader.WithoutHome + [
 			"GOENV=off",
 			"GOCACHE=%(cache)",
 			"GOMODCACHE=%(config["ModCache"])",
-			"GOFLAGS=-buildvcs=false",
+			"GOFLAGS=-buildvcs=false" + (config["Tags"].count > 0 ? " -tags=" + config["Tags"].join(",") : ""),
 			"GOPROXY=off",
 			"GOTOOLCHAIN=local",
 			"GOWORK=off",
@@ -144,18 +178,14 @@ class GoLoader {
 		arguments.add("GOARCH=%(config["GOARCH"])")
 		arguments.addAll(GoLoader.Architecture(config["GOARCH"]))
 		arguments.add("SOUP_GO_FINGERPRINT=%(fingerprint)")
-		arguments.addAll(["/bin/sh", "-c", GoLoader.Guard, "sh", config["TargetDirectory"]])
+		arguments.addAll(["/bin/sh", "-c", GoLoader.Script, "sh", config["TargetDirectory"]])
 		arguments.add(config["GoExecutable"])
 		arguments.add("list")
 		// -e: packages that cannot be loaded are listed with their error instead of stopping
-		// at the first one. The planner reports them all.
+		// at the first one. The launcher reports them all.
 		arguments.add("-e")
 		arguments.add("-deps")
 		if (config["TestsBuild"]) arguments.add("-test")
-		if (config["Tags"].count > 0) {
-			arguments.add("-tags")
-			arguments.add(config["Tags"].join(","))
-		}
 
 		arguments.add("-f")
 		arguments.add(GoLoader.Template(config["PackageDirectory"], config["TargetDirectory"]))
@@ -178,11 +208,12 @@ class GoLoader {
 	/// <summary>
 	/// "<count>:<checksum>" over every file path below the package directory, as found in the
 	/// Soup global state "FileSystem" (a list of file names whose last item may be a table of
-	/// sub directories). Soup reruns an operation when its command or a file it read changes.
-	/// The go command reads the directories it lists, so Soup does see a file appear in one of
-	/// those; it does not see a new directory nobody listed yet, nor is it told why a listing
-	/// changed. Making the set of paths part of the loader command covers every case the same
-	/// way: any file added, removed or renamed anywhere runs the loader again.
+	/// sub directories). Soup reruns an operation when its command or a file or directory it
+	/// opened changes. The go command lists the directories it walks, so most additions are
+	/// seen that way. What it only asks about with stat is not: Soup does not trace stat. A
+	/// build of ./cmd/app alone never lists the module directory, and a vendor directory that
+	/// appears there changes which sources are used. With the set of paths in the loader
+	/// command, any file added, removed or renamed anywhere runs the loader again.
 	///
 	/// Everything the go command could read is included: hidden directories and files (an
 	/// embed pattern can name them), node_modules, testdata. Left out is only what it never
@@ -265,7 +296,6 @@ class GoLoader {
 
 			package["Dir"] = directory
 			package["DefaultGODEBUG"] = GoLoader.Unescape(package["DefaultGODEBUG"])
-			package["Error"] = GoLoader.Unescape(package["Error"])
 			for (name in lists) {
 				var list = package[name]
 				for (i in 0...list.count) {
