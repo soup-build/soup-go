@@ -90,7 +90,7 @@ class RecipeBuildTask is SoupTask {
 			tests = recipe["Tests"]
 			if (!(tests is Map)) Fiber.abort("Recipe property Tests must be a table.")
 			for (name in tests.keys) {
-				if (!["Build", "Run", "SkipRun", "Arguments", "Timeout", "Environment"].contains(name)) {
+				if (!["Build", "Run", "SkipRun", "Arguments", "Timeout", "Environment", "TempDirectory"].contains(name)) {
 					Fiber.abort("Recipe property Tests.%(name) is not known.")
 				}
 			}
@@ -110,12 +110,26 @@ class RecipeBuildTask is SoupTask {
 			}
 		}
 
+		// Where tests put temporary files. Empty: a directory of their own below the target
+		var tempDirectory = "/tmp/"
+		if (tests.containsKey("TempDirectory")) {
+			tempDirectory = tests["TempDirectory"]
+			if (!(tempDirectory is String) || (tempDirectory != "" && !tempDirectory.startsWith("/"))) {
+				Fiber.abort(
+					"Recipe property Tests.TempDirectory must be an absolute directory, " +
+					"or '' for a directory per test below the target directory.")
+			}
+
+			if (tempDirectory != "" && !tempDirectory.endsWith("/")) tempDirectory = tempDirectory + "/"
+		}
+
 		build["Tests"] = {
 			"Build": testsBuild,
 			"Run": testsRun,
 			"SkipRun": RecipeBuildTask.StringList(tests, "SkipRun", [], "Tests.SkipRun"),
 			"Arguments": RecipeBuildTask.StringList(tests, "Arguments", [], "Tests.Arguments"),
 			"Timeout": timeout,
+			"TempDirectory": tempDirectory,
 			"Environment": RecipeBuildTask.StringTable(tests, "Environment", "Tests.Environment"),
 		}
 

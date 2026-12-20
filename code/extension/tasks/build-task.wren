@@ -60,6 +60,7 @@ class BuildTask is SoupTask {
 			"TestsSkipRun": tests["SkipRun"],
 			"TestsArguments": tests["Arguments"],
 			"TestsTimeout": tests["Timeout"],
+			"TestsTempDirectory": tests["TempDirectory"],
 			"TestsEnvironment": tests["Environment"],
 			"ExecutableNames": build["Executables"],
 		}

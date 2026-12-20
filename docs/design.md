@@ -101,6 +101,9 @@ Tests: {
 	Arguments: [ '-test.short' ]
 	# Default '10m'.
 	Timeout: '10m'
+	# TMPDIR for test runs. Default '/tmp/'. '' gives every test a directory of its own below
+	# the target directory (see Test runs for what that breaks).
+	TempDirectory: '/tmp/'
 	# Extra environment variables for every test run.
 	Environment: { NAME: 'value' }
 }
@@ -190,7 +193,7 @@ result longer than 200 bytes is cut and gets `~` plus the FNV-1a hash of the who
 <target>/bin/<name>                   main packages
 <target>/test/<flat>                  test binaries (flat ends in .test)
 <target>/testmain/<flat>.go           copies of the generated test mains
-<target>/test-tmp/<flat>/             TMPDIR and HOME for a test run
+<target>/t/<8 hex digits>/            TMPDIR and HOME for a test run (FNV-1a of flat)
 <target>/gocache-list/                scratch GOCACHE for go list
 ```
 
@@ -288,7 +291,8 @@ When `Tests.Run` is true, for each test binary not matched by `SkipRun`:
 
 ```
 /usr/bin/env PWD=<Dir> PATH=<GoRoot>/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-  TMPDIR=<target>/test-tmp/<flat>/ HOME=<target>/test-tmp/<flat>/ [Tests.Environment, sorted]
+  TMPDIR=<Tests.TempDirectory> HOME=<target>/t/<hash>/ GOMODCACHE=<ModCache> GOPROXY=off
+  [Tests.Environment, sorted]
   <target>/test/<flat> -test.paniconexit0 -test.timeout=<Timeout> [Arguments]
 ```
 
@@ -297,9 +301,26 @@ fails; the first failing test fails the build and stops it, so later tests do no
 runs every package and reports all failures). A passing test is not rerun until the binary or a
 file it read changes. There is no `go vet` step (`go test` runs a subset of vet first).
 
-Tests run inside Soup's sandbox: they may read the package directory, the SDK directories and the
-target directory, and write only below the target directory. `TMPDIR` and `HOME` point there for
-that reason.
+- **`HOME`** is an empty directory of the test's own, `<target>/t/<8 hex digits>/` (the FNV-1a
+  hash of the flat name; a collision gets an `x` appended). It is short and has no commas, unlike
+  the flat name: tests put the paths they are given into unix socket addresses and into comma
+  separated option strings (mount options). Which package a directory belongs to is in the
+  operation's command line.
+- **`TMPDIR`** is `/tmp/` by default, the same place `go test` uses. The first version gave
+  every test a temporary directory below the target directory, and cambium's tests showed why
+  that does not work: a unix socket path is limited to 107 bytes and a socket below
+  `t.TempDir()` (up to 80 bytes of test name and counter) does not fit behind a target
+  directory path; and tests that check a directory is private reject ancestors that other users
+  can write to, which an output root usually has and a root-owned sticky `/tmp` does not.
+  Soup's Linux monitor records accesses but does not block them, so writing to `/tmp` works.
+  The trade-off: tests of different packages share `/tmp` as they do under `go test`, and a
+  file a test leaves behind becomes an observed output of its operation (silently: no error or
+  warning); when something deletes that file, the test runs again on the next build.
+  `Tests.TempDirectory: ''` restores the directory per test (it is then the same as `HOME`).
+- `GOMODCACHE` points at the SDK's module cache and `GOPROXY=off`, so a test that runs the go
+  command finds the modules of the build and does not use the network (the default module cache
+  would be below the empty `HOME`).
+- `Tests.Environment` comes last and overrides any of these.
 
 ## Shared state
 
@@ -356,3 +377,8 @@ different selection fails the linker's fingerprint check. Standard library test 
   package name grammar).
 - cgo, race, coverage, build modes, `-trimpath`, module information in binaries.
 - Running all tests and reporting every failure instead of stopping at the first.
+- Soup core: a short, private scratch directory per operation (for example `/tmp/soup-<id>/`,
+  mode 700, removed afterwards) would give tests an isolated `TMPDIR` without the path length
+  and ownership problems of a directory below the target.
+- Soup core: the out-of-date check looks at the operation's executable and at observed inputs
+  only. Using declared inputs as well would not depend on the monitor seeing every access.

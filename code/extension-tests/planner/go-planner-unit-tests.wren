@@ -67,6 +67,7 @@ class GoPlannerUnitTests {
 			"TestsSkipRun": [],
 			"TestsArguments": [],
 			"TestsTimeout": "10m",
+			"TestsTempDirectory": "/tmp/",
 			"TestsEnvironment": {},
 			"ExternalArchives": {},
 		}
@@ -696,8 +697,11 @@ class GoPlannerUnitTests {
 			[
 				"PWD=/src/textutil",
 				"PATH=/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-				"TMPDIR=/out/test-tmp/m,textutil.test/",
-				"HOME=/out/test-tmp/m,textutil.test/",
+				// Short and without commas: see PlanTestRun_
+				"TMPDIR=/tmp/",
+				"HOME=/out/t/99d05877/",
+				"GOMODCACHE=/mod",
+				"GOPROXY=off",
 				"ALPHA=first",
 				"ZED=last",
 				"/out/test/m,textutil.test",
@@ -710,7 +714,14 @@ class GoPlannerUnitTests {
 		Assert.ListEqual([], run.DeclaredOutput)
 
 		var directories = plan["Operations"][0]
-		Assert.True(directories.Arguments.contains("/out/test-tmp/m,textutil.test/"))
+		Assert.True(directories.Arguments.contains("/out/t/99d05877/"))
+
+		// A temporary directory of the test's own
+		config["TestsTempDirectory"] = ""
+		plan = GoPlanner.new(config).Plan(this.TestPackages())
+		run = this.Find(plan, "Test m/textutil")
+		Assert.Equal("TMPDIR=/out/t/99d05877/", run.Arguments[2])
+		Assert.Equal("HOME=/out/t/99d05877/", run.Arguments[3])
 	}
 
 	Test_SkipRun() {
@@ -825,15 +836,15 @@ class GoPlannerUnitTests {
 				"/out/obj/",
 				"/out/obj/m,fastsum.asm/",
 				"/out/obj/symabis-include/",
-				"/out/test-tmp/",
-				"/out/test-tmp/m,textutil.test/",
+				"/out/t/",
+				"/out/t/99d05877/",
 				"/out/test/",
 				"/out/testmain/",
 			],
 			directories.Arguments)
 		// Only the directories directly below the target are declared
 		Assert.ListEqual(
-			["/out/bin/", "/out/obj/", "/out/test-tmp/", "/out/test/", "/out/testmain/"],
+			["/out/bin/", "/out/obj/", "/out/t/", "/out/test/", "/out/testmain/"],
 			directories.DeclaredOutput)
 	}
 

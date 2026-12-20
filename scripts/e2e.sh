@@ -46,6 +46,8 @@ must_build() { build "$@" || fail "soup build $1 failed"; }
 # ran <text>: did the last build run an operation whose title starts with the text?
 ran() { grep -q "^[0-9]*>$1" "$LOG"; }
 must_run() { ran "$1" || fail "expected the build to run: $1"; }
+# For checks on a first build: nothing can be said about what ran when the output was kept
+first_must_run() { [ -z "$FRESH" ] || must_run "$1"; }
 must_not_run() { if ran "$1"; then fail "the build was not expected to run: $1 ($(grep -c "^[0-9]*>$1" "$LOG") operations)"; fi; }
 
 # Titles of the operations that turn sources into binaries
@@ -76,7 +78,9 @@ restore() {
 }
 trap restore EXIT
 
+FRESH=
 if [ -z "${KEEP:-}" ]; then
+	FRESH=1
 	step "clean"
 	rm -rf "$ROOT/out/go" "$WORK"
 fi
@@ -93,7 +97,7 @@ step "multi: build, run the tests, run the binaries"
 must_build multi
 MULTI=$(target multi)
 for name in cmd/a fastsum greet internal/textutil; do
-	must_run "Test example.com/multi/$name$"
+	first_must_run "Test example.com/multi/$name$"
 done
 [ -x "$MULTI/test/example.com,multi,greet.test" ] || fail "missing test binary for greet"
 
@@ -114,6 +118,12 @@ for package in runtime example.com,multi,fastsum; do
 	# The objects in the order they were appended: everything after the compiler's two entries
 	objects=()
 	while IFS= read -r name; do
+		# An archive keeps 16 bytes of a name: find the object it was
+		if [ ! -f "$MULTI/obj/$package.asm/$name" ]; then
+			matches=("$MULTI/obj/$package.asm/$name"*)
+			[ "${#matches[@]}" -eq 1 ] && [ -f "${matches[0]}" ] || fail "$package.a: cannot tell which object the entry $name is"
+			name=$(basename "${matches[0]}")
+		fi
 		cp "$MULTI/obj/$package.asm/$name" "$WORK/pack-check/$name"
 		objects+=("$WORK/pack-check/$name")
 	done < <("$WORK/pack" t "$MULTI/obj/$package.a" | grep -v '^__\.PKGDEF$\|^_go_\.o$')
@@ -193,9 +203,9 @@ must_be_idle
 step "thirdparty: build, test, same output as go build"
 must_build thirdparty
 THIRD=$(target thirdparty)
-must_run "Compile github.com/google/uuid$"
-must_run "Assemble github.com/cespare/xxhash/v2 "
-must_run "Test example.com/thirdparty$"
+first_must_run "Compile github.com/google/uuid$"
+first_must_run "Assemble github.com/cespare/xxhash/v2 "
+first_must_run "Test example.com/thirdparty$"
 (cd "$SAMPLES/thirdparty" && "$GO" build -o "$WORK/go-thirdparty" .) || fail "go build thirdparty"
 expect_output "thirdparty" "$("$WORK/go-thirdparty")" "$("$THIRD/bin/thirdparty")"
 must_build thirdparty
@@ -214,8 +224,8 @@ must_be_idle
 step "hello-shared-std: compiles no standard library package of its own"
 must_build hello-shared-std
 SHARED=$(target hello-shared-std)
-must_run "Compile example.com/hello-shared-std$"
-[ "$(grep -c '^[0-9]*>Compile ' "$LOG")" -eq 1 ] || fail "expected exactly one compile, got: $(grep '^[0-9]*>Compile ' "$LOG" | head -5)"
+first_must_run "Compile example.com/hello-shared-std$"
+[ "$(grep -c '^[0-9]*>Compile ' "$LOG")" -le 1 ] || fail "expected exactly one compile, got: $(grep '^[0-9]*>Compile ' "$LOG" | head -5)"
 [ "$(ls "$SHARED/obj/" | grep -c '\.a$')" -eq 1 ] || fail "hello-shared-std has standard library archives of its own"
 expect_output "hello-shared-std" "HELLO FROM A SHARED STANDARD LIBRARY 1" "$("$SHARED/bin/hello-shared-std")"
 must_build hello-shared-std

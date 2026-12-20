@@ -60,6 +60,7 @@ class BuildTaskUnitTests {
 				"SkipRun": [],
 				"Arguments": [],
 				"Timeout": "10m",
+				"TempDirectory": "/tmp/",
 				"Environment": {},
 			},
 		}

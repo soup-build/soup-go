@@ -89,7 +89,7 @@ soup target path/to/module           # prints the target directory
 ```
 
 All recipe keys (`Packages`, `Tags`, `CompilerFlags`, `LinkerFlags`, `Run`, `Executables`,
-`Tests.{Build, Run, SkipRun, Arguments, Timeout, Environment}`) are described in
+`Tests.{Build, Run, SkipRun, Arguments, Timeout, TempDirectory, Environment}`) are described in
 [docs/design.md](docs/design.md#recipe-schema).
 
 Keep Soup's output outside the Go module: put a `root-recipe.sml` with `OutputRoot` in a directory
@@ -130,13 +130,10 @@ a failing test fails the build.
   false`. They have no build ID either, so they are not byte-identical to `go build`'s.
 - Tests: the first failing test binary stops the build (`go test` runs them all); there is no vet
   step; a passing test reruns only when its binary or a file it read changes.
-- Tests run in Soup's sandbox. They can read the module, GOROOT, the module cache and the target
-  directory, and write only below the target directory; `TMPDIR` and `HOME` point there. A test
-  that writes elsewhere (a hard-coded `/tmp`), or needs the network, Docker or a real home
-  directory, fails or has to be listed under `Tests.SkipRun`.
-- Soup's Linux monitor resolves paths given relative to a directory handle (`openat` with a
-  directory file descriptor) against the working directory. Go's `os.RemoveAll` and `os.Root` do
-  that, so such accesses are recorded, and checked, under the wrong path.
+- Tests get an empty `HOME` below the target directory, `TMPDIR=/tmp/` (shared with every
+  other test, as under `go test`; `Tests.TempDirectory` changes it), the build's module cache
+  and no network (`GOPROXY=off`). Tests that need Docker, a real home directory or other
+  machine state fail or have to be listed under `Tests.SkipRun`.
 - Soup prints two warning lines for each Go tool operation ("observed as both input and
   output"); they are harmless.
 - One version of each module per recipe, compiled by that recipe. Only the standard library can be

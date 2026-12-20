@@ -27,6 +27,7 @@ import "./go-operation" for GoOperation
 ///   TestsSkipRun      import paths, or prefixes ending in "/...", of tests that are not run
 ///   TestsArguments    extra arguments for every test binary
 ///   TestsTimeout      for example "10m"
+///   TestsTempDirectory  TMPDIR of test runs; "" for a directory per test below the target
 ///   TestsEnvironment  name -> value, extra environment variables for test runs
 ///   ExternalArchives  key -> archive already built by another recipe
 /// </summary>
@@ -37,7 +38,7 @@ class GoPlanner {
 		_objectDirectory = _target + "obj/"
 		_binaryDirectory = _target + "bin/"
 		_testDirectory = _target + "test/"
-		_testTempDirectory = _target + "test-tmp/"
+		_testTempDirectory = _target + "t/"
 		_testMainDirectory = _target + "testmain/"
 		_goRoot = config["GoRoot"]
 		_compile = config["ToolDirectory"] + "compile"
@@ -157,6 +158,7 @@ class GoPlanner {
 		_standardArchives = {}
 		_needsSymabisInclude = false
 		_hasTestRuns = false
+		_scratchNames = {}
 		_archive = Fn.new {|key| this.Archive(key) }
 
 		var keys = GoNaming.Sort(packages.keys.toList)
@@ -584,11 +586,26 @@ class GoPlanner {
 
 	/// <summary>
 	/// Run a test binary the way `go test` does: in the package directory, with PWD set to it,
-	/// the go command on the PATH and a timeout. The temporary and home directories are moved
-	/// under the target directory because the build may only write there.
+	/// the go command on the PATH and a timeout.
+	///
+	/// HOME is a directory of the test's own below the target directory, "t/<8 hex digits>/".
+	/// The name is short and has no commas (the flat package name has): tests put the paths
+	/// they are given into unix socket addresses (107 bytes at most) and into comma separated
+	/// option strings.
+	///
+	/// TMPDIR is the system's temporary directory unless the recipe says otherwise. A
+	/// directory below the target is too long for sockets below t.TempDir() and has ancestors
+	/// other users may write to; both break real tests. With TestsTempDirectory "" the test
+	/// gets its HOME directory as TMPDIR.
+	///
+	/// The go command a test may start gets the module cache of the build and no network; the
+	/// default, a module cache below HOME, would be empty.
 	/// </summary>
 	PlanTestRun_(key, package, flat, executable) {
-		var scratch = _testTempDirectory + flat + "/"
+		var name = GoNaming.Hex(GoNaming.Checksum(flat))
+		while (_scratchNames.containsKey(name)) name = name + "x"
+		_scratchNames[name] = true
+		var scratch = _testTempDirectory + name + "/"
 		if (!_hasTestRuns) {
 			_hasTestRuns = true
 			_directories.add(_testTempDirectory)
@@ -598,8 +615,10 @@ class GoPlanner {
 		var arguments = [
 			"PWD=" + package["Dir"],
 			"PATH=" + _goRoot + "bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-			"TMPDIR=" + scratch,
+			"TMPDIR=" + (_config["TestsTempDirectory"] == "" ? scratch : _config["TestsTempDirectory"]),
 			"HOME=" + scratch,
+			"GOMODCACHE=" + GoPlanner.TrimSeparator_(_config["ModCache"]),
+			"GOPROXY=off",
 		]
 		var environment = _config["TestsEnvironment"]
 		for (name in GoNaming.Sort(environment.keys.toList)) {
