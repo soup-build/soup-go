@@ -699,7 +699,7 @@ class GoPlannerUnitTests {
 				"PATH=/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 				// Short and without commas: see PlanTestRun_
 				// A directory of the test's own below the shared one, made by the launcher
-				"TMPDIR=/tmp/soup-go-7fcb5bf5/",
+				"TMPDIR=/tmp/sg7fcb5bf5/",
 				"HOME=/out/t/99d05877/",
 				"GOMODCACHE=/mod",
 				"GOPROXY=off",

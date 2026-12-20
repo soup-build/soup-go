@@ -594,7 +594,7 @@ class GoPlanner {
 	/// option strings.
 	///
 	/// TMPDIR is a directory of the test's own in the system's temporary directory,
-	/// "/tmp/soup-go-<8 hex digits>/", unless the recipe says otherwise. A directory below
+	/// "/tmp/sg<8 hex digits>/", unless the recipe says otherwise. A directory below
 	/// the target is too long for sockets below t.TempDir() and has ancestors other users
 	/// may write to; both break real tests. With TestsTempDirectory "" the test gets its HOME
 	/// directory as TMPDIR.
@@ -620,7 +620,7 @@ class GoPlanner {
 		var temporary = scratch
 		var base = _config["TestsTempDirectory"]
 		if (base != "") {
-			temporary = base + "soup-go-" + GoNaming.Hex(GoNaming.Checksum(_target + flat)) + "/"
+			temporary = base + "sg" + GoNaming.Hex(GoNaming.Checksum(_target + flat)) + "/"
 		}
 
 		var arguments = [

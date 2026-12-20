@@ -9,9 +9,10 @@ with every place it differs from `go build`, is in [docs/design.md](docs/design.
 ## Prerequisites
 
 - Linux, amd64 or arm64.
-- A Soup client that knows the `Go` language and has the fixes this extension needed. Today that
-  is the patched client built from the `soup` repository next to this one
-  (`/workspaces/repos/soup/out/run/bin/soup`); the released `soup` does not work.
+- A Soup client with the `Go` language and the fixes listed under "Required Soup fixes" in
+  [docs/design.md](docs/design.md#required-soup-fixes). Today that is the patched client built
+  from the `soup` repository next to this one (`/workspaces/repos/soup/out/run/bin/soup`); the
+  released `soup` does not work.
 - A Go toolchain (developed against 1.27.5). It does not need to be on the `PATH`.
 - Every module the build needs is already in the module cache. The build never uses the network:
   run `go mod download` yourself first.
@@ -131,9 +132,12 @@ a failing test fails the build.
 - Tests: the first failing test binary stops the build (`go test` runs them all); there is no vet
   step; a passing test reruns only when its binary or a file it read changes.
 - Tests get an empty `HOME` below the target directory, a `TMPDIR` of their own below `/tmp/`
-  (`/tmp/soup-go-<hash>/`, not removed by cleaning the output; `Tests.TempDirectory` changes
+  (`/tmp/sg<hash>/`, not removed by cleaning the output; `Tests.TempDirectory` changes
   the base), the build's module cache and no network (`GOPROXY=off`). Tests that need Docker, a
   real home directory or other machine state fail or have to be listed under `Tests.SkipRun`.
+- Test runs are cached by what Soup's monitor observed. Tests that touch shared or vanishing
+  paths run again on builds where nothing changed, and a test that relies on `SIGSTOP` fails
+  under the monitor; see "Soup core: known gaps affecting test-run caching" in the design.
 - Soup prints two warning lines for each Go tool operation ("observed as both input and
   output"); they are harmless.
 - One version of each module per recipe, compiled by that recipe. Only the standard library can be

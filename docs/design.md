@@ -34,9 +34,9 @@ tests, 250 standard library packages, assembly, embeds, 97 test binaries).
 
 - Go 1.27.5 at `/home/vscode/sdk/go1.27.5`. `pkg/tool/linux_amd64` has `asm cgo compile cover fix
   link preprofile vet`. There is **no `pack`** and no precompiled standard library.
-- Patched Soup client: `/workspaces/repos/soup/out/run/bin/soup` (adds the `Go` known language and
-  several Linux monitor and build engine fixes found while building this extension).
-  **Use this binary, not `/usr/bin/soup`.**
+- Patched Soup client: `/workspaces/repos/soup/out/run/bin/soup`. **Use this binary, not
+  `/usr/bin/soup`.** The extension needs every one of these changes to the Soup core, all found
+  while building it (see "Required Soup fixes" below).
 - Soup operations cannot set environment variables, and the Linux monitor runs every child with
   `HOME=/ USER=user1 PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. `/usr/bin/env` is the
   launcher when the environment has to change.
@@ -50,8 +50,9 @@ tests, 250 standard library packages, assembly, embeds, 97 test binaries).
   `/(TARGET_name)/`) that it resolves inside operation arguments. A declared input below the
   package directory must be written with the macro; the real path is rejected ("File access
   denied"). Real paths are fine for SDK directories (GOROOT, module cache).
-- An operation is rerun when its command line was not run before, or an observed input or output
-  is newer than the last run or missing.
+- An operation is rerun when its command line was not run before, or its executable or an
+  **observed** input or output is newer than the last run or missing. Declared inputs and outputs
+  only order the graph and grant access.
 - An operation may not declare a directory and a directory inside it as outputs (reported as a
   circular reference). In-process `WriteFile` (`./writefile.exe`) does not create parent
   directories.
@@ -291,14 +292,14 @@ When `Tests.Run` is true, for each test binary not matched by `SkipRun`:
 
 ```
 /usr/bin/env PWD=<Dir> PATH=<GoRoot>/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-  TMPDIR=<Tests.TempDirectory>soup-go-<hash>/ HOME=<target>/t/<hash>/
+  TMPDIR=<Tests.TempDirectory>sg<hash>/ HOME=<target>/t/<hash>/
   GOMODCACHE=<ModCache> GOPROXY=off [Tests.Environment, sorted]
   /bin/sh -c 'mkdir -p -m 700 "$TMPDIR" && exec "$@"' sh
   <target>/test/<flat> -test.paniconexit0 -test.timeout=<Timeout> [Arguments]
 ```
 
-Working directory: the package `Dir`, as `go test` does. The test's output is shown only when it
-fails; the first failing test fails the build and stops it, so later tests do not run (`go test`
+Working directory: the package `Dir`, as `go test` does. Soup shows what a test binary prints
+(nothing for a passing test unless it logs to stderr; the failures of a failing one). The first failing test fails the build and stops it, so later tests do not run (`go test`
 runs every package and reports all failures). A passing test is not rerun until the binary or a
 file it read changes. There is no `go vet` step (`go test` runs a subset of vet first).
 
@@ -307,9 +308,10 @@ file it read changes. There is no `go vet` step (`go test` runs a subset of vet 
   the flat name: tests put the paths they are given into unix socket addresses and into comma
   separated option strings (mount options). Which package a directory belongs to is in the
   operation's command line.
-- **`TMPDIR`** is `/tmp/soup-go-<8 hex digits>/` by default (the hash of the target directory
+- **`TMPDIR`** is `/tmp/sg<8 hex digits>/` by default (the hash of the target directory
   macro and the flat name), a directory of the test's own in the place `go test` uses, made
-  with mode 700 by the `/bin/sh` launcher in front of the test. `Tests.TempDirectory` names
+  with mode 700 by the `/bin/sh` launcher in front of the test. The name is kept
+  short because every byte counts against the socket path limit below. `Tests.TempDirectory` names
   another base directory. The first version put it below the target directory, and cambium's
   tests showed why that does not work: a unix socket path is limited to 107 bytes and a socket
   below `t.TempDir()` (up to 80 bytes of test name and counter) does not fit behind a target
@@ -353,6 +355,68 @@ third-party and local module packages are always compiled by the consuming recip
 selects one version of every module from the main module's graph and an archive built under a
 different selection fails the linker's fingerprint check. Standard library test variants
 (`p [q.test]`) are never shared either.
+
+## Required Soup fixes
+
+The released Soup client cannot build Go with this extension. The patched client has:
+
+1. `Go` as a known language (`Language: 'Go|0'` resolves to the `soup|go` extension).
+2. Monitor: a child that prints more than a pipe buffer no longer deadlocks.
+3. Generator: building the operation graph no longer takes exponential time on deep dependency
+   chains (the standard library has them).
+4. Monitor: a race in the process table ("Missing process trace state") that failed random
+   operations of every Go build.
+5. File system state: the root of a preloaded directory tree gets its write time. Without it the
+   package directory itself, which `go list` opens, was always "missing" and the loader ran on
+   every build.
+6. Build runner: the write time of `generate-input.bvt` and of the operation result files is
+   re-read after Soup rewrites them. Without it a changed generate input (a new source file) only
+   took effect one build late, and removing a file failed the next build.
+7. Evaluate engine: an in-process `WriteFile` closes the file before taking the evaluate time.
+   Without it a file could be newer than the operation that wrote it, and a few of a thousand
+   importcfg files were rewritten on the next build, with everything downstream of them.
+8. Monitor: `unlinkat` is traced, paths relative to a directory handle are resolved through
+   `/proc/<tid>/fd/<n>` (`openat`, `mkdirat`, `renameat`, `unlinkat`), and failed creates,
+   renames and removals are not recorded. Go removes files with `unlinkat` on directory handles,
+   so before this every temporary file stayed in the observed sets as a missing file.
+9. Monitor: the string reader returned short strings at unaligned addresses with trailing NUL
+   bytes (`unlinkat(fd, "001")`), so such a path never matched the one recorded at creation.
+10. Monitor: the executable of every `exec` is an observed input. Without it a relinked test
+    binary did not rerun its test (the operation's own executable is `/usr/bin/env`).
+11. Monitor: `/dev/`, `/sys/` and `/proc/` are ignored, as are executables deleted while running,
+    and a trailing `/` is stripped from recorded paths so `mkdir "x/"` and `rmdir "x"` match.
+
+## Soup core: known gaps affecting test-run caching
+
+Compile, assemble, pack and link operations are cached exactly: a build with nothing changed
+runs none of them. Test runs are cached by what the monitor observed, and real test suites do
+things the monitor does not model yet. Found on cambium (92 test packages); each makes a test
+run again on a build where nothing changed, none makes a build wrong:
+
+- **Observed paths that are gone afterwards.** Any path an operation touched that no longer
+  exists when the next build starts is reported as `File Missing` and reruns the operation. The
+  monitor drops files it sees deleted, but not every case: a renamed parent directory (children
+  recorded under the old name, `.../podman-machine-retired.partial/devcontainer-operations`),
+  lookups by programs a test starts (`git` probing `.git/modules/.../HEAD` in the directories
+  above the package), and whatever else is not traced. A general rule, dropping observed paths
+  that do not exist when the result is stored, was tried in the engine and withdrawn because
+  the engine's unit tests rely on the current behaviour.
+- **Shared directories as inputs.** A test that opens `/tmp` itself (not its `TMPDIR`) has
+  `/tmp` as an observed input and reruns whenever anything creates a file there
+  (`File altered after last evaluate [/tmp]`, 5 cambium test packages).
+- **Stop signals.** A test that sends `SIGSTOP` to a child and expects it to stay stopped fails
+  under the ptrace monitor (`cambium/steward/app`, `TestDelegatedDrainReportsWhenItStopsWaiting`):
+  the monitor resumes the tracee. That test passes outside Soup with the same environment.
+- **Declared inputs are not checked.** The out-of-date check uses the executable and the
+  observed inputs only. Checking declared inputs as well would not depend on the monitor seeing
+  every access (fix 10 above was such a case).
+- **No blocking.** The Linux monitor records accesses and does not block them: a test can write
+  anywhere the user can. A file it leaves outside the target directory silently becomes an
+  observed output.
+- **Nothing between "all" and "first failure".** The build stops at the first failing operation;
+  there is no way to run the remaining tests and report them all.
+- Soup prints two warning lines for every operation that reads and writes the same file
+  ("observed as both input and output"), which is every Go tool operation.
 
 ## Deliberate divergences from `go build`
 
