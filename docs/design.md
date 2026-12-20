@@ -529,10 +529,8 @@ too, and it is the one that matters for correctness:
   `TestDelegatedDrainReportsWhenItStopsWaiting`): the monitor resumes the tracee. That test
   passes outside Soup with the same environment.
 - **Processes a test leaves behind are killed** when the test operation ends; under `go test`
-  a daemon started by a test lives on. On the patched client of this writing the kill does not
-  complete for a daemon that detached itself (double fork, `setsid`): the process is left in
-  a ptrace stop with `SIGKILL` pending, the monitor waits for it, and the build hangs after
-  its last operation (reproduced twice with a test that starts such a daemon).
+  a daemon started by a test lives on. (An earlier patched client hung here on a daemon that
+  detached itself with a double fork and `setsid`; fixed, and verified twice with such a test.)
 - **Declared inputs are not checked.** The out-of-date check uses the executable and the
   observed inputs only. Checking declared inputs as well would not depend on the monitor seeing
   every access (fix 10 above was such a case).
