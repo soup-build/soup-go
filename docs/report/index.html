@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Go support for Soup Build</title>
+<meta name="claude:search" content="Engineering report on adding Go as a supported language in the Soup build system. Compares how the Go toolchain builds code with how Soup builds code, lays out the soup-go extension design, the phased plan, the risks that block full support and where Soup diverges from native Go. A long-form technical plan with tables and a pipeline diagram.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one reading column with a sticky section rail on wide screens; tables and the pipeline may run wider than the prose. */
+:root {
+  --paper: #f4f6f8;
+  --surface: #ffffff;
+  --ink: #17212b;
+  --ink-soft: #51606f;
+  --rule: #d5dce3;
+  --accent: #00758f;
+  --accent-soft: #e0f1f5;
+  --good: #1f7a4d;
+  --warn: #a35f00;
+  --bad: #b3372f;
+  --good-soft: #e3f3ea;
+  --warn-soft: #fbefd9;
+  --bad-soft: #fae6e4;
+  --font-display: "Bricolage Grotesque", "Segoe UI", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --paper: #10161c;
+    --surface: #18212a;
+    --ink: #e6edf3;
+    --ink-soft: #9aa9b8;
+    --rule: #2c3945;
+    --accent: #4fc3dc;
+    --accent-soft: #14323b;
+    --good: #5fc892;
+    --warn: #e6a94a;
+    --bad: #f0877f;
+    --good-soft: #15301f;
+    --warn-soft: #36290f;
+    --bad-soft: #3a1a17;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #10161c;
+  --surface: #18212a;
+  --ink: #e6edf3;
+  --ink-soft: #9aa9b8;
+  --rule: #2c3945;
+  --accent: #4fc3dc;
+  --accent-soft: #14323b;
+  --good: #5fc892;
+  --warn: #e6a94a;
+  --bad: #f0877f;
+  --good-soft: #15301f;
+  --warn-soft: #36290f;
+  --bad-soft: #3a1a17;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.6;
+}
+.page {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 48px;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 40px 24px 96px;
+}
+nav.rail {
+  position: sticky;
+  top: 24px;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
+}
+nav.rail .rail-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+  margin-bottom: 8px;
+}
+nav.rail a {
+  color: var(--ink-soft);
+  text-decoration: none;
+  padding: 3px 0 3px 12px;
+  border-left: 2px solid var(--rule);
+}
+nav.rail a:hover, nav.rail a:focus-visible { color: var(--accent); border-left-color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main { min-width: 0; display: flex; flex-direction: column; gap: 56px; }
+header.lede { display: flex; flex-direction: column; gap: 14px; }
+.kicker {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; line-height: 1.15; }
+h1 { font-size: clamp(32px, 5vw, 46px); font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 27px; font-weight: 700; }
+h3 { font-size: 18px; font-weight: 500; }
+p { margin: 0; max-width: 68ch; }
+.lede p { font-size: 18px; color: var(--ink-soft); }
+section { display: flex; flex-direction: column; gap: 18px; scroll-margin-top: 24px; }
+ul, ol { margin: 0; padding-left: 22px; max-width: 68ch; display: flex; flex-direction: column; gap: 6px; }
+code, pre { font-family: var(--font-mono); font-size: 0.88em; }
+code { background: var(--accent-soft); padding: 1px 5px; border-radius: 4px; }
+pre {
+  margin: 0;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 14px 16px;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+pre code { background: none; padding: 0; }
+.summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+.summary div {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-top: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.summary strong { font-family: var(--font-display); font-size: 16px; }
+.summary span { font-size: 14px; color: var(--ink-soft); }
+.twocol { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.card ul { padding-left: 18px; font-size: 15px; }
+.pipeline-wrap { overflow-x: auto; }
+.pipeline { display: flex; gap: 0; min-width: 760px; align-items: stretch; }
+.stage {
+  flex: 1;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  padding: 14px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  position: relative;
+}
+.stage + .stage { border-left: none; }
+.stage:first-child { border-radius: 8px 0 0 8px; }
+.stage:last-child { border-radius: 0 8px 8px 0; }
+.stage .phase { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+.stage .name { font-family: var(--font-display); font-weight: 700; font-size: 16px; }
+.stage .what { font-size: 13.5px; color: var(--ink-soft); line-height: 1.45; }
+.stage.go { background: var(--accent-soft); }
+.legend { font-size: 13px; color: var(--ink-soft); }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 14.5px; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; }
+th, td { text-align: left; vertical-align: top; padding: 10px 14px; border-bottom: 1px solid var(--rule); }
+th { font-family: var(--font-mono); font-size: 12px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-soft); font-weight: 500; }
+tr:last-child td { border-bottom: none; }
+td:first-child { font-weight: 600; white-space: nowrap; }
+.pill {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+.pill.good { background: var(--good-soft); color: var(--good); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.bad { background: var(--bad-soft); color: var(--bad); }
+.phases { list-style: none; padding: 0; max-width: none; gap: 10px; counter-reset: phase -1; }
+.phases li {
+  counter-increment: phase;
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 16px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  padding: 14px 18px;
+}
+.phases li::before {
+  content: "P" counter(phase);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 22px;
+  color: var(--accent);
+}
+.phases .body { display: flex; flex-direction: column; gap: 4px; }
+.phases .body p { font-size: 15px; color: var(--ink-soft); }
+.note {
+  border-left: 3px solid var(--warn);
+  background: var(--warn-soft);
+  padding: 12px 16px;
+  border-radius: 0 8px 8px 0;
+  font-size: 15px;
+  max-width: 72ch;
+}
+footer { font-size: 13px; color: var(--ink-soft); border-top: 1px solid var(--rule); padding-top: 16px; }
+@media (max-width: 860px) {
+  .page { grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 24px 16px 64px; }
+  nav.rail { position: static; flex-direction: row; flex-wrap: wrap; gap: 4px 14px; }
+  nav.rail .rail-title { width: 100%; margin-bottom: 0; }
+  nav.rail a { border-left: none; padding-left: 0; }
+  .phases li { grid-template-columns: 44px minmax(0, 1fr); }
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <nav class="rail" aria-label="Sections">
+    <span class="rail-title">Report</span>
+    <a href="#summary">Summary</a>
+    <a href="#go">How Go builds</a>
+    <a href="#soup">How Soup builds</a>
+    <a href="#design">Design</a>
+    <a href="#mapping">Go to Soup mapping</a>
+    <a href="#plan">Phased plan</a>
+    <a href="#risks">Blocking concerns</a>
+    <a href="#divergence">Divergences</a>
+    <a href="#status">Implementation status</a>
+  </nav>
+
+  <main>
+    <header class="lede">
+      <span class="kicker">Soup Build · language support plan · December 2026</span>
+      <h1>Go support for Soup Build</h1>
+      <p>A review of how the Go toolchain builds code, how Soup and its C++ extension build code, and a plan for a <code>soup-go</code> extension that lets Soup drive the Go compiler and linker directly.</p>
+    </header>
+
+    <section id="summary">
+      <h2>Summary</h2>
+      <div class="summary">
+        <div><strong>Soup owns execution</strong><span>Every package compile, assembly step and link is its own Soup operation, monitored and incremental.</span></div>
+        <div><strong>Go owns loading</strong><span><code>go list</code> resolves modules, build constraints, embeds and test variants, so the semantics are Go's own.</span></div>
+        <div><strong>One recipe per module</strong><span><code>go.mod</code> stays the source of truth. The recipe adds the language and Soup wiring.</span></div>
+        <div><strong>Three core gaps</strong><span>Environment variables on operations, package naming, and a static package graph limit full support.</span></div>
+      </div>
+      <p>Wrapping <code>go build</code> in a single operation would work quickly, but it would bring Go's private cache, its network access and its environment sensitivity into a system designed to exclude all three. The recommended design keeps the Go command for the one job it is uniquely good at, loading the package graph, and hands every build step to Soup.</p>
+    </section>
+
+    <section id="go">
+      <h2>How Go builds</h2>
+      <div class="twocol">
+        <div class="card">
+          <h3>Load</h3>
+          <ul>
+            <li>The module graph comes from <code>go.mod</code> and <code>go.sum</code>, resolved by minimal version selection against a proxy and a module cache.</li>
+            <li>A package is a directory. Its import path is the module path plus the directory.</li>
+            <li>Files are filtered by <code>//go:build</code> lines, <code>_GOOS_GOARCH</code> suffixes, release tags and the <code>cgo</code> tag.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Compile and link</h3>
+          <ul>
+            <li>One <code>compile</code> run per package takes every <code>.go</code> file and writes one <code>.a</code> archive.</li>
+            <li>Direct imports arrive through an <code>-importcfg</code> file that maps import path to archive.</li>
+            <li>Assembly goes through <code>asm</code> and is appended to the same archive.</li>
+            <li>One <code>link</code> run per <code>main</code> package reads the whole transitive closure, standard library included.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Standard library and cache</h3>
+          <ul>
+            <li>Since Go 1.20 the standard library ships as source only. It is compiled on demand like any other package.</li>
+            <li>The build cache is content addressed and shared by every project on the machine.</li>
+            <li>Go 1.27.5 ships <code>compile</code>, <code>asm</code>, <code>link</code>, <code>cgo</code>, <code>cover</code> and <code>vet</code> prebuilt. <code>pack</code> is no longer shipped.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Configuration and tests</h3>
+          <ul>
+            <li>Almost everything is an environment variable: <code>GOOS</code>, <code>GOARCH</code>, <code>CGO_ENABLED</code>, <code>GOCACHE</code>, <code>GOFLAGS</code>.</li>
+            <li><code>go test</code> generates a test main, recompiles the package with its <code>_test.go</code> files, and recompiles any dependent that the tests import.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="soup">
+      <h2>How Soup builds</h2>
+      <div class="pipeline-wrap">
+        <div class="pipeline">
+          <div class="stage"><span class="phase">Load</span><span class="name">Package graph</span><span class="what">The client reads <code>recipe.sml</code> and <code>package-lock.sml</code> and fixes the graph before any extension runs.</span></div>
+          <div class="stage"><span class="phase">Generate 1</span><span class="name">Preprocess</span><span class="what">Wren tasks may emit read-only operations whose console output is parsed as SML.</span></div>
+          <div class="stage"><span class="phase">Generate 2</span><span class="name">Operations</span><span class="what">Tasks read the recipe, SDKs and dependency state, then declare operations with inputs and outputs.</span></div>
+          <div class="stage"><span class="phase">Evaluate</span><span class="name">Run</span><span class="what">Operations run under a file access monitor. Reruns are decided by timestamps of observed files.</span></div>
+        </div>
+      </div>
+      <p>What the review of the core and of <code>soup-cpp</code> established:</p>
+      <ul>
+        <li>Languages are a hardcoded map in <code>code/client/core/source/build/build.cpp</code>. Each entry names the Wren extension package that supplies the build tasks.</li>
+        <li>An operation is an executable, arguments, a working directory and declared files. There is no environment parameter, and the Linux monitor replaces the environment with a fixed one.</li>
+        <li>Writes are limited to the target directory. Reads are limited to the package, its dependencies and directories registered as SDKs in the local user config.</li>
+        <li><code>soup-cpp</code> splits work across six tasks and passes a module-name-to-file map downstream in shared state. That map is the direct analog of Go's import path to archive map.</li>
+        <li><code>soup-csharp</code> already bridges a foreign package ecosystem: <code>swhere</code> indexes the NuGet cache and registers it as an SDK.</li>
+      </ul>
+    </section>
+
+    <section id="design">
+      <h2>Design</h2>
+      <div class="pipeline-wrap">
+        <div class="pipeline">
+          <div class="stage go"><span class="phase">Generate 1</span><span class="name">go list</span><span class="what">One preprocessor operation runs <code>go list -deps -test</code> with a template that prints SML. Network off, cache inside the target directory.</span></div>
+          <div class="stage"><span class="phase">Generate 2</span><span class="name">Plan</span><span class="what">The build task turns each listed package into importcfg, compile, assembly and pack operations.</span></div>
+          <div class="stage go"><span class="phase">Evaluate</span><span class="name">compile · asm</span><span class="what">One archive per package and per test variant, ordered by declared archive inputs.</span></div>
+          <div class="stage go"><span class="phase">Evaluate</span><span class="name">link</span><span class="what">One binary per <code>main</code> package and one per test package.</span></div>
+          <div class="stage"><span class="phase">Evaluate</span><span class="name">test</span><span class="what">Test binaries run as operations, so a passing test is skipped until its inputs change.</span></div>
+        </div>
+      </div>
+      <p class="legend">Shaded stages run a Go toolchain binary. Unshaded stages are Soup or Wren.</p>
+
+      <h3>Why <code>go list</code> is the loader</h3>
+      <p>The first draft of this plan proposed a custom scanner built on <code>go/build</code>. Sizing the work against a real project changed that. The cambium module has 491 non-standard packages, 247 standard library packages, embeds, assembly and test variants. Reimplementing module resolution and test variant computation would be a second Go command. <code>go list</code> already reports all of it, including the generated test main, and a <code>-f</code> template can print SML directly, so no converter tool is needed.</p>
+
+      <h3>Pieces</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Piece</th><th>Where</th><th>What it does</th></tr></thead>
+          <tbody>
+            <tr><td>Known language</td><td><code>soup</code> core</td><td>Adds <code>Go</code> pointing at the <code>soup|go</code> extension.</td></tr>
+            <tr><td>SDK discovery</td><td><code>swhere</code></td><td>Registers GOROOT and the module cache as readable, with version and tool paths as properties.</td></tr>
+            <tr><td>Extension tasks</td><td><code>soup-go</code>, Wren</td><td>Defaults, tool resolution, recipe parsing, the <code>go list</code> preprocessor, and the build task.</td></tr>
+            <tr><td>Planner</td><td><code>soup-go</code>, Wren</td><td>Pure functions from the package list to operations. Unit tested without a toolchain.</td></tr>
+            <tr><td>Pack tool</td><td><code>soup-go</code>, C++</td><td>Appends assembly objects to a package archive, because Go no longer ships <code>pack</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Recipe</h3>
+<pre><code>Name: 'cambium'
+Language: 'Go|0'
+Version: 1.0.0
+Packages: [ './...' ]
+Tests: { Build: true, Run: false }</code></pre>
+    </section>
+
+    <section id="mapping">
+      <h2>Go to Soup mapping</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Go concept</th><th>Soup concept</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td>Module</td><td>Recipe</td><td><code>go.mod</code> sits beside <code>recipe.sml</code> and keeps driving gopls and vet.</td></tr>
+            <tr><td>Package</td><td>Operation group</td><td>importcfg, compile, optional assembly and pack.</td></tr>
+            <tr><td><code>main</code> package</td><td>Link operation</td><td>A module can yield many binaries. One is nominated for <code>soup run</code>.</td></tr>
+            <tr><td>Import path to archive</td><td>Shared state</td><td>Exported so a later split into per-module packages needs no protocol change.</td></tr>
+            <tr><td>GOROOT, module cache</td><td>SDK</td><td>Read access comes from the local user config.</td></tr>
+            <tr><td>GOOS, GOARCH, tags</td><td>Build parameters</td><td>Passed through an environment launcher until operations carry an environment.</td></tr>
+            <tr><td><code>go test</code></td><td>Test operations</td><td>Built from the variants <code>go list -test</code> reports.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="plan">
+      <h2>Phased plan</h2>
+      <ol class="phases">
+        <li><div class="body"><h3>Spike</h3><p>Hand-run <code>compile</code> and <code>link</code> under the Soup monitor. Confirm which tools ship. Done: Go 1.27.5 ships no <code>pack</code> and no prebuilt standard library.</p></div></li>
+        <li><div class="body"><h3>Core changes</h3><p>Add <code>Go</code> to the known languages. Add Go discovery to <code>swhere</code>. Later: environment variables on operations and the language row in the package service.</p></div></li>
+        <li><div class="body"><h3>Extension MVP</h3><p>Pure Go executables and libraries in one module, standard library and third-party modules compiled inside the consuming recipe.</p></div></li>
+        <li><div class="body"><h3>Assembly, embeds and tests</h3><p>Symbol ABI generation, the pack tool, embed configuration, test variants, test binaries and optional test runs.</p></div></li>
+        <li><div class="body"><h3>Shared standard library</h3><p>A <code>go-std</code> package built once per configuration and consumed through shared state.</p></div></li>
+        <li><div class="body"><h3>Third-party modules as packages</h3><p>At <code>soup restore</code>, run <code>go mod download</code> and synthesize a recipe per module so each is compiled once and shared.</p></div></li>
+        <li><div class="body"><h3>cgo and cross-compilation</h3><p>Reuse the soup-c and soup-cpp compilers and C dependency state. Needs environment support in the core.</p></div></li>
+      </ol>
+    </section>
+
+    <section id="risks">
+      <h2>Concerns that may prevent full support</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Concern</th><th>Severity</th><th>Detail</th></tr></thead>
+          <tbody>
+            <tr><td>Environment variables</td><td><span class="pill bad">blocks cgo, cross-compile</span></td><td>Operations cannot set an environment and the Linux monitor discards one. <code>/usr/bin/env</code> is a Linux stopgap. Windows needs the core change.</td></tr>
+            <tr><td>Static package graph</td><td><span class="pill bad">blocks sharing</span></td><td>Extensions cannot add packages at generate time. Third-party modules must be compiled inside the consumer or materialized at restore.</td></tr>
+            <tr><td>Package naming</td><td><span class="pill bad">blocks publishing</span></td><td>Soup names match <code>[a-z0-9]+(-[a-z0-9]+)*</code>. <code>github.com/foo/bar/v2</code> cannot be a package name without a relaxed grammar or escaping.</td></tr>
+            <tr><td>Whole-program version selection</td><td><span class="pill warn">design limit</span></td><td>Go picks one version per module from the main module's graph. A dependency compiled alone with its own selection can fail the linker's fingerprint check.</td></tr>
+            <tr><td>Top-down flags</td><td><span class="pill warn">design limit</span></td><td><code>-race</code>, PGO, build modes and <code>-tags</code> must reach the whole closure. Soup only propagates global parameters, and the CLI exposes flavor and architecture.</td></tr>
+            <tr><td>cgo</td><td><span class="pill warn">deferred</span></td><td>External linking spawns a C compiler and uses temp directories. <code>#cgo pkg-config</code> probes the host. Default is off, which differs from Go.</td></tr>
+            <tr><td>Restore</td><td><span class="pill warn">manual for now</span></td><td>The package service does not know the Go language, so <code>soup restore</code> cannot generate a lock for a Go recipe.</td></tr>
+            <tr><td>Windows monitor</td><td><span class="pill warn">unverified</span></td><td>Go binaries skip the C runtime and call NT APIs directly. Soup has no <code>NtCreateFile</code> hook.</td></tr>
+            <tr><td>Linux monitor gaps</td><td><span class="pill warn">known findings</span></td><td><code>unlinkat</code> is not traced and directory-relative paths are not resolved.</td></tr>
+            <tr><td>Test sandboxing</td><td><span class="pill warn">partial</span></td><td>Tests that need Docker, a network or writes outside the target directory cannot run as monitored operations.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="divergence">
+      <h2>Where Soup diverges from native Go</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Area</th><th>Go</th><th>Soup with soup-go</th></tr></thead>
+          <tbody>
+            <tr><td>Dependency resolution</td><td><code>go.mod</code>, minimal version selection, proxy</td><td>Read from <code>go.mod</code> with the network off. Modules must already be in the module cache.</td></tr>
+            <tr><td>Cache</td><td>Global, content hashed</td><td>Per-recipe target directory, timestamps, no sharing across projects.</td></tr>
+            <tr><td>Standard library</td><td>Built on demand, cached globally</td><td>Compiled inside each recipe at first, later a shared package.</td></tr>
+            <tr><td>Toolchain choice</td><td><code>GOTOOLCHAIN</code> downloads the requested version</td><td>The installed SDK only. A newer <code>go</code> directive is an error.</td></tr>
+            <tr><td>cgo default</td><td>On when a C compiler is present</td><td>Off.</td></tr>
+            <tr><td>Build identity</td><td>Build ID, module and VCS info embedded</td><td>Empty build ID, no module info. Tools that read it, such as govulncheck, see less.</td></tr>
+            <tr><td>Flavors</td><td>None</td><td>Release uses default flags. Debug adds <code>-N -l</code>.</td></tr>
+            <tr><td>Tests</td><td><code>go test</code> runs and caches by content</td><td>Test binaries are build outputs. Runs are operations cached by timestamp.</td></tr>
+            <tr><td>Not covered</td><td><code>go generate</code>, <code>go.work</code>, vet, coverage, fuzzing, race</td><td>Run the Go command directly for these.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="status">
+      <h2>Implementation status</h2>
+      <p id="status-text">This report was written before the first implementation. The status of the <code>soup-go</code> folder is recorded in its <code>README.md</code> and updated here when the build of the cambium module is verified.</p>
+    </section>
+
+    <footer>Sources: the <code>soup</code>, <code>soup-cpp</code> and <code>soup-csharp</code> repositories as checked out locally, and the Go 1.27.5 distribution.</footer>
+  </main>
+</div>
+</body>
+</html>
