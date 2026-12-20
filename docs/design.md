@@ -384,23 +384,30 @@ The released Soup client cannot build Go with this extension. The patched client
 10. Monitor: the executable of every `exec` is an observed input. Without it a relinked test
     binary did not rerun its test (the operation's own executable is `/usr/bin/env`).
 11. Monitor: `/dev/`, `/sys/` and `/proc/` are ignored, as are executables deleted while running,
-    and a trailing `/` is stripped from recorded paths so `mkdir "x/"` and `rmdir "x"` match.
+    and a removal matches the recorded path with or without a trailing `/` (`mkdir "x/"`, then
+    `rmdir "x"`).
 
 ## Soup core: known gaps affecting test-run caching
 
 Compile, assemble, pack and link operations are cached exactly: a build with nothing changed
 runs none of them. Test runs are cached by what the monitor observed, and real test suites do
-things the monitor does not model yet. Found on cambium (92 test packages); each makes a test
-run again on a build where nothing changed, none makes a build wrong:
+things the monitor does not model yet. On cambium (92 test packages, 91 run) a build with nothing
+changed still runs 10 test operations, about a minute instead of a second. The causes, from
+`soup build -v:d`; each makes a test run again, none makes a build wrong:
 
-- **Observed paths that are gone afterwards.** Any path an operation touched that no longer
-  exists when the next build starts is reported as `File Missing` and reruns the operation. The
-  monitor drops files it sees deleted, but not every case: a renamed parent directory (children
-  recorded under the old name, `.../podman-machine-retired.partial/devcontainer-operations`),
-  lookups by programs a test starts (`git` probing `.git/modules/.../HEAD` in the directories
-  above the package), and whatever else is not traced. A general rule, dropping observed paths
-  that do not exist when the result is stored, was tried in the engine and withdrawn because
-  the engine's unit tests rely on the current behaviour.
+- **Observed paths that are gone afterwards** (5 operations). Any path an operation touched
+  that no longer exists when the next build starts is reported as `File Missing` and reruns the
+  operation. The monitor drops files it sees deleted, but not every case:
+  a renamed parent directory, whose children stay recorded under the old name
+  (`/tmp/sg…/001/cambium/podman-machine-retired.partial/devcontainer-operations`);
+  lookups by programs a test starts (`git` probing `.git/modules/code/devcontainer/testdata/
+  upstream-cli/HEAD` in `/workspaces/repos/` and `/workspaces/`, above the package);
+  a directory a test creates and removes inside the package
+  (`devcontainer/operations/.devcontainer/`); and a string that is not a path at all
+  (`devcontainer/internal/podman/-tool=debug`).
+  A general rule, dropping observed paths that do not exist when the result is stored, was
+  tried in the engine and withdrawn because the engine's unit tests rely on the current
+  behaviour.
 - **Shared directories as inputs.** A test that opens `/tmp` itself (not its `TMPDIR`) has
   `/tmp` as an observed input and reruns whenever anything creates a file there
   (`File altered after last evaluate [/tmp]`, 5 cambium test packages).
@@ -413,6 +420,12 @@ run again on a build where nothing changed, none makes a build wrong:
 - **No blocking.** The Linux monitor records accesses and does not block them: a test can write
   anywhere the user can. A file it leaves outside the target directory silently becomes an
   observed output.
+- **Load.** Test operations run in parallel with compiles, under ptrace. A timing-sensitive
+  test failed once in a clean cambium build (`server/portalapi`,
+  `TestTerminalCreditNeverFollowsExit`) and passed when the build was run again.
+- **A monitor exception.** One cambium build ended with `Exception Caught: Exiting / Could be
+  seen if the process is gone`: the monitor read an argument from a tracee that had just been
+  killed (`ReadNullTerminatedStringValue`, `ESRCH`). The next build passed.
 - **Nothing between "all" and "first failure".** The build stops at the first failing operation;
   there is no way to run the remaining tests and report them all.
 - Soup prints two warning lines for every operation that reads and writes the same file
