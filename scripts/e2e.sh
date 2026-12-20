@@ -154,7 +154,9 @@ must_not_run "Test example.com/multi/fastsum"
 must_not_run "Compile fmt$"
 must_not_run "Compile runtime$"
 must_not_run "Symabis "
-must_not_run "Load Go packages"
+must_not_run "Copy test main "
+# The loader read the file (its imports may have changed), so it runs again
+must_run "Load Go packages"
 must_build multi
 must_be_idle
 

@@ -130,10 +130,10 @@ a failing test fails the build.
   false`. They have no build ID either, so they are not byte-identical to `go build`'s.
 - Tests: the first failing test binary stops the build (`go test` runs them all); there is no vet
   step; a passing test reruns only when its binary or a file it read changes.
-- Tests get an empty `HOME` below the target directory, `TMPDIR=/tmp/` (shared with every
-  other test, as under `go test`; `Tests.TempDirectory` changes it), the build's module cache
-  and no network (`GOPROXY=off`). Tests that need Docker, a real home directory or other
-  machine state fail or have to be listed under `Tests.SkipRun`.
+- Tests get an empty `HOME` below the target directory, a `TMPDIR` of their own below `/tmp/`
+  (`/tmp/soup-go-<hash>/`, not removed by cleaning the output; `Tests.TempDirectory` changes
+  the base), the build's module cache and no network (`GOPROXY=off`). Tests that need Docker, a
+  real home directory or other machine state fail or have to be listed under `Tests.SkipRun`.
 - Soup prints two warning lines for each Go tool operation ("observed as both input and
   output"); they are harmless.
 - One version of each module per recipe, compiled by that recipe. Only the standard library can be

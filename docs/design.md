@@ -101,8 +101,8 @@ Tests: {
 	Arguments: [ '-test.short' ]
 	# Default '10m'.
 	Timeout: '10m'
-	# TMPDIR for test runs. Default '/tmp/'. '' gives every test a directory of its own below
-	# the target directory (see Test runs for what that breaks).
+	# Where the temporary directories of test runs are made. Default '/tmp/'. '' puts them
+	# below the target directory (see Test runs for what that breaks).
 	TempDirectory: '/tmp/'
 	# Extra environment variables for every test run.
 	Environment: { NAME: 'value' }
@@ -291,8 +291,9 @@ When `Tests.Run` is true, for each test binary not matched by `SkipRun`:
 
 ```
 /usr/bin/env PWD=<Dir> PATH=<GoRoot>/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-  TMPDIR=<Tests.TempDirectory> HOME=<target>/t/<hash>/ GOMODCACHE=<ModCache> GOPROXY=off
-  [Tests.Environment, sorted]
+  TMPDIR=<Tests.TempDirectory>soup-go-<hash>/ HOME=<target>/t/<hash>/
+  GOMODCACHE=<ModCache> GOPROXY=off [Tests.Environment, sorted]
+  /bin/sh -c 'mkdir -p -m 700 "$TMPDIR" && exec "$@"' sh
   <target>/test/<flat> -test.paniconexit0 -test.timeout=<Timeout> [Arguments]
 ```
 
@@ -306,17 +307,23 @@ file it read changes. There is no `go vet` step (`go test` runs a subset of vet 
   the flat name: tests put the paths they are given into unix socket addresses and into comma
   separated option strings (mount options). Which package a directory belongs to is in the
   operation's command line.
-- **`TMPDIR`** is `/tmp/` by default, the same place `go test` uses. The first version gave
-  every test a temporary directory below the target directory, and cambium's tests showed why
-  that does not work: a unix socket path is limited to 107 bytes and a socket below
-  `t.TempDir()` (up to 80 bytes of test name and counter) does not fit behind a target
-  directory path; and tests that check a directory is private reject ancestors that other users
-  can write to, which an output root usually has and a root-owned sticky `/tmp` does not.
-  Soup's Linux monitor records accesses but does not block them, so writing to `/tmp` works.
-  The trade-off: tests of different packages share `/tmp` as they do under `go test`, and a
+- **`TMPDIR`** is `/tmp/soup-go-<8 hex digits>/` by default (the hash of the target directory
+  macro and the flat name), a directory of the test's own in the place `go test` uses, made
+  with mode 700 by the `/bin/sh` launcher in front of the test. `Tests.TempDirectory` names
+  another base directory. The first version put it below the target directory, and cambium's
+  tests showed why that does not work: a unix socket path is limited to 107 bytes and a socket
+  below `t.TempDir()` (up to 80 bytes of test name and counter) does not fit behind a target
+  directory path; and tests that check a directory is private reject ancestors that other
+  users can write to, which an output root usually has and a root-owned sticky `/tmp` does not.
+  Soup's Linux monitor records accesses but does not block them, so writing below `/tmp`
+  works. Using `/tmp/` itself does not: a test opens its `TMPDIR` when it removes its temporary
+  files, the directory becomes an observed input, and `/tmp` changes whenever anybody creates a
+  file there, so the test would run again on almost every build.
+  The trade-offs: the directory is outside the target directory and is not cleaned with it; a
   file a test leaves behind becomes an observed output of its operation (silently: no error or
-  warning); when something deletes that file, the test runs again on the next build.
-  `Tests.TempDirectory: ''` restores the directory per test (it is then the same as `HOME`).
+  warning), and when something deletes it, or the directory, the test runs again on the next
+  build. `Tests.TempDirectory: ''` gives the test its `HOME` directory as `TMPDIR` instead
+  (no shell launcher then).
 - `GOMODCACHE` points at the SDK's module cache and `GOPROXY=off`, so a test that runs the go
   command finds the modules of the build and does not use the network (the default module cache
   would be below the empty `HOME`).

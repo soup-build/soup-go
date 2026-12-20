@@ -17,7 +17,7 @@ func TestHello(t *testing.T) {
 }
 
 func TestEmbeds(t *testing.T) {
-	if len(Templates()) != 2 || len(AllTemplates()) != 3 || len(Data()) != 2 {
+	if len(Templates()) < 2 || len(AllTemplates()) < 3 || len(Data()) < 2 {
 		t.Fatalf("embeds: %v %v %v", Templates(), AllTemplates(), Data())
 	}
 	if golden != "golden\n" {

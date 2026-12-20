@@ -698,12 +698,14 @@ class GoPlannerUnitTests {
 				"PWD=/src/textutil",
 				"PATH=/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 				// Short and without commas: see PlanTestRun_
-				"TMPDIR=/tmp/",
+				// A directory of the test's own below the shared one, made by the launcher
+				"TMPDIR=/tmp/soup-go-7fcb5bf5/",
 				"HOME=/out/t/99d05877/",
 				"GOMODCACHE=/mod",
 				"GOPROXY=off",
 				"ALPHA=first",
 				"ZED=last",
+				"/bin/sh", "-c", "mkdir -p -m 700 \"$TMPDIR\" && exec \"$@\"", "sh",
 				"/out/test/m,textutil.test",
 				"-test.paniconexit0",
 				"-test.timeout=2m",
@@ -722,6 +724,8 @@ class GoPlannerUnitTests {
 		run = this.Find(plan, "Test m/textutil")
 		Assert.Equal("TMPDIR=/out/t/99d05877/", run.Arguments[2])
 		Assert.Equal("HOME=/out/t/99d05877/", run.Arguments[3])
+		// The directory operation makes it: no shell
+		Assert.False(run.Arguments.contains("/bin/sh"))
 	}
 
 	Test_SkipRun() {

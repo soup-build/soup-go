@@ -593,10 +593,11 @@ class GoPlanner {
 	/// they are given into unix socket addresses (107 bytes at most) and into comma separated
 	/// option strings.
 	///
-	/// TMPDIR is the system's temporary directory unless the recipe says otherwise. A
-	/// directory below the target is too long for sockets below t.TempDir() and has ancestors
-	/// other users may write to; both break real tests. With TestsTempDirectory "" the test
-	/// gets its HOME directory as TMPDIR.
+	/// TMPDIR is a directory of the test's own in the system's temporary directory,
+	/// "/tmp/soup-go-<8 hex digits>/", unless the recipe says otherwise. A directory below
+	/// the target is too long for sockets below t.TempDir() and has ancestors other users
+	/// may write to; both break real tests. With TestsTempDirectory "" the test gets its HOME
+	/// directory as TMPDIR.
 	///
 	/// The go command a test may start gets the module cache of the build and no network; the
 	/// default, a module cache below HOME, would be empty.
@@ -612,10 +613,20 @@ class GoPlanner {
 		}
 
 		_directories.add(scratch)
+
+		// Below a shared temporary directory the test still gets a directory of its own:
+		// the test opens its TMPDIR to clean up, which makes it an observed input, and a
+		// directory everybody creates files in changes all the time.
+		var temporary = scratch
+		var base = _config["TestsTempDirectory"]
+		if (base != "") {
+			temporary = base + "soup-go-" + GoNaming.Hex(GoNaming.Checksum(_target + flat)) + "/"
+		}
+
 		var arguments = [
 			"PWD=" + package["Dir"],
 			"PATH=" + _goRoot + "bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-			"TMPDIR=" + (_config["TestsTempDirectory"] == "" ? scratch : _config["TestsTempDirectory"]),
+			"TMPDIR=" + temporary,
 			"HOME=" + scratch,
 			"GOMODCACHE=" + GoPlanner.TrimSeparator_(_config["ModCache"]),
 			"GOPROXY=off",
@@ -623,6 +634,12 @@ class GoPlanner {
 		var environment = _config["TestsEnvironment"]
 		for (name in GoNaming.Sort(environment.keys.toList)) {
 			arguments.add(name + "=" + environment[name])
+		}
+
+		if (base != "") {
+			// Nothing but the test itself may write outside the target directory, so the
+			// directory is made here and not by the operation that makes all the others.
+			arguments.addAll(["/bin/sh", "-c", GoPlanner.TestScript, "sh"])
 		}
 
 		arguments.add(executable)
@@ -638,6 +655,11 @@ class GoPlanner {
 			[executable],
 			[]))
 	}
+
+	/// <summary>
+	/// Makes the temporary directory of a test run, private to the user, and runs the test.
+	/// </summary>
+	static TestScript { "mkdir -p -m 700 \"$TMPDIR\" && exec \"$@\"" }
 
 	SkipRun_(importPath) {
 		for (pattern in _config["TestsSkipRun"]) {
