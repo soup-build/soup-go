@@ -475,42 +475,84 @@ The released Soup client cannot build Go with this extension. The patched client
     threads resets the syscall state and drops the former thread; exited tasks leave the process
     table (a build no longer ends with "Could be seen if the process is gone"); `openat2` flags
     are read from `struct open_how`.
+14. Monitor: an operation ended by a signal reports 128 + the signal number instead of 0, and
+    a tracee that disappears between a stop and the monitor's next request (`ESRCH`) is
+    treated as gone, not as a failure of the build.
+15. Monitor: an open for writing that failed is not recorded as an output; paths relative to
+    a directory handle are also resolved for `openat2`, `renameat2` and `linkat`; relative
+    paths are resolved against the working directory of the tracee itself (`/proc/<tid>/cwd`),
+    so `t.Chdir` and `cmd.Dir` in tests are followed (verified: a test that reads `data.txt`
+    after `t.Chdir` and starts `cat` with a relative `cmd.Dir` reruns when either file
+    changes).
+16. Build runner: results older than the graph they belong to are discarded when they are
+    loaded ("Previous build was interrupted, discarding phaseN results"). Without it a build
+    killed between writing a new graph and saving its results could be followed by one that
+    reported success without running a failing test (verified with the build killed on the
+    close of `generate-phase2.bog`: the next build rebuilds everything and fails on the test).
+17. Monitor: a failed `execve`/`execveat` no longer ends the build; processes an operation
+    leaves behind are killed when its main process exits (see the gap below).
+18. `swhere` finds a Go toolchain and writes the SDK registration (`go-sdk-utilities.cs`).
 
 ## Soup core: known gaps affecting test-run caching
 
 Compile, assemble, pack and link operations are cached exactly: a build with nothing changed
 runs none of them. Test runs are cached by what the monitor observed, and real test suites do
 things the monitor does not model yet. On cambium (92 test packages, 91 run) a build with nothing
-changed still runs 10 test operations, about a minute instead of a second. The causes, from
-`soup build -v:d`; each makes a test run again, none makes a build wrong:
+changed still runs 9 test operations, about a minute instead of a second. The causes, from
+`soup build -v:d`, each make a test run again that did not have to. The opposite error exists
+too, and it is the one that matters for correctness:
 
-- **Observed paths that are gone afterwards** (5 operations). Any path an operation touched
+- **`stat` is not traced.** The monitor records opens, not `stat` or `access`. A test whose
+  result depends on whether a file exists, or on its size or time, without opening it, is not
+  run again when that file changes or disappears; `go test` would run it again (its test log
+  records `stat` calls). The same gap is why the loader needs its fingerprint. Workaround:
+  touch a file the test does open, or run the test binary from `<target>/test/` by hand.
+
+- **Observed paths that are gone afterwards** (3 operations). Any path an operation touched
   that no longer exists when the next build starts is reported as `File Missing` and reruns the
-  operation. The monitor drops files it sees deleted, but not every case:
-  a renamed parent directory, whose children stay recorded under the old name
-  (`/tmp/sg…/001/cambium/podman-machine-retired.partial/devcontainer-operations`);
-  lookups by programs a test starts (`git` probing `.git/modules/code/devcontainer/testdata/
-  upstream-cli/HEAD` in `/workspaces/repos/` and `/workspaces/`, above the package);
-  a directory a test creates and removes inside the package
-  (`devcontainer/operations/.devcontainer/`); and a string that is not a path at all
-  (`devcontainer/internal/podman/-tool=debug`).
+  operation. The monitor drops files it sees deleted, and the test launcher deletes the whole
+  temporary directory inside the operation, but a file below a directory that was renamed
+  stays recorded under the old name and is never seen deleted there
+  (`/tmp/sg…/001/cambium/podman-machine-retired.partial/devcontainer-operations`,
+  `…/operations/history/<id>.json`, `…/002/Containerfile`).
   A general rule, dropping observed paths that do not exist when the result is stored, was
   tried in the engine and withdrawn because the engine's unit tests rely on the current
-  behaviour.
+  behaviour. (Earlier causes are gone with the fixes above: lookups by `git` above the
+  package, a directory created and removed inside the package, an argument taken for a path.)
 - **Shared directories as inputs.** A test that opens `/tmp` itself (not its `TMPDIR`) has
-  `/tmp` as an observed input and reruns whenever anything creates a file there
-  (`File altered after last evaluate [/tmp]`, 5 cambium test packages).
-- **Stop signals.** A test that sends `SIGSTOP` to a child and expects it to stay stopped fails
-  under the ptrace monitor (`cambium/steward/app`, `TestDelegatedDrainReportsWhenItStopsWaiting`):
-  the monitor resumes the tracee. That test passes outside Soup with the same environment.
+  `/tmp` as an observed input and reruns whenever anything creates or removes an entry there
+  (`File altered after last evaluate [/tmp]`, 6 cambium test packages). Every test run does
+  that: its launcher makes and removes `/tmp/sg<hex>`. So these six run again whenever any
+  test ran in the build before, and the three above see to that.
+- **`SIGSTOP` is not honoured.** A test that sends `SIGSTOP` to a child and expects it to stay
+  stopped fails under the ptrace monitor (`cambium/steward/app`,
+  `TestDelegatedDrainReportsWhenItStopsWaiting`): the monitor resumes the tracee. That test
+  passes outside Soup with the same environment.
+- **Processes a test leaves behind are killed** when the test operation ends; under `go test`
+  a daemon started by a test lives on. On the patched client of this writing the kill does not
+  complete for a daemon that detached itself (double fork, `setsid`): the process is left in
+  a ptrace stop with `SIGKILL` pending, the monitor waits for it, and the build hangs after
+  its last operation (reproduced twice with a test that starts such a daemon).
 - **Declared inputs are not checked.** The out-of-date check uses the executable and the
   observed inputs only. Checking declared inputs as well would not depend on the monitor seeing
   every access (fix 10 above was such a case).
 - **No blocking.** The Linux monitor records accesses and does not block them: this is tracking,
   not a sandbox. A test, or any tool, can read and write anywhere the user can. A file it leaves
   outside the target directory silently becomes an observed output.
-- **An interrupted build keeps nothing.** After `SIGINT` the next build is correct, and it runs
-  again every operation the interrupted build had finished (measured: 86 of 86 compiles).
+- **An interrupted build can cost a full rebuild.** Results are saved when a regenerated graph
+  is loaded and when the build ends. A build killed before the first save leaves results older
+  than its graph; the next build discards them and runs every operation again (correct, and
+  slow). A build interrupted later keeps what was saved at the load and loses the operations
+  it finished after that (measured after `SIGINT`: 86 of 86 compiles ran again).
+- **Stale outputs are never removed.** Deleting `cmd/b` leaves `bin/b` in the target
+  directory, and a renamed package leaves its old archive and test binary. Nothing uses them,
+  but a script that globs `bin/` or `test/` finds them.
+- **Build state is not relocatable.** A target directory copied to another path together with
+  its sources is accepted as up to date, although the recorded paths point at the old place.
+  This matters for restoring a CI cache into a different checkout path.
+- **`-architecture x64` and no parameter are different builds** on an x64 machine: the
+  parameters are part of the target directory name, so the explicit form gets its own
+  directory and builds everything again.
 - **Load.** Test operations run in parallel with compiles, under ptrace. A timing-sensitive
   test failed once in a clean cambium build (`server/portalapi`,
   `TestTerminalCreditNeverFollowsExit`) and passed when the build was run again.
@@ -521,7 +563,12 @@ changed still runs 10 test operations, about a minute instead of a second. The c
 
 ## Deliberate divergences from `go build`
 
-- cgo is always off.
+- cgo is always off, and the build behaves exactly like `CGO_ENABLED=0 go build`: files that
+  import "C" or need the `cgo` build tag are left out without a message, their `!cgo`
+  counterparts are compiled. That is deliberate: packages written to work both ways rely on it
+  (the standard library does, and so do third-party modules). What a build with cgo would have
+  compiled is therefore not compiled here. Only when nothing is left - the patterns match no
+  package - does the build fail, naming the packages that have cgo files.
 - No build ID (`-buildid`), so binaries are not byte-identical to `go build`'s.
 - No embedded module or VCS information: `runtime/debug.ReadBuildInfo()` returns `ok == false`,
   and `go version -m <binary>` shows no modules.

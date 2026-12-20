@@ -322,7 +322,8 @@ touch "$SAMPLES/options/checked/checked_test.go"
 must_build options
 must_run "Test example.com/options/checked$"
 must_not_run "Test example.com/options/skipped"
-[ -z "$(ls -A "$OPTIONS"/t/*/)" ] || fail "a test left files in its HOME directory: $(ls -A "$OPTIONS"/t/*/ | head -3)"
+left=$(find "$OPTIONS/t" -mindepth 2 | head -3)
+[ -z "$left" ] || fail "a test left files in its HOME directory: $left"
 must_build options
 must_be_idle
 
