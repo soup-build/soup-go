@@ -384,9 +384,10 @@ class GoPlannerUnitTests {
 			pack.DeclaredInput)
 		Assert.ListEqual(["/out/obj/m,fastsum.a"], pack.DeclaredOutput)
 		Assert.Equal(
-			"set -e; out=$1; shift; cat \"$1\" > \"$out\"; shift; for f in \"$@\"; do s=$(wc -c < \"$f\"); " +
-			"printf '\%-16.16s\%-12d\%-6d\%-6d\%-8o\%-10d`\\n' \"${f##*/}\" 0 0 0 420 \"$s\" >> \"$out\"; " +
-			"cat \"$f\" >> \"$out\"; [ $((s \% 2)) -eq 0 ] || printf '\\000' >> \"$out\"; done",
+			"set -e; out=$1; shift; cat \"$1\" > \"$out\"; shift; for f in \"$@\"; do n=${f##*/}; s=$(wc -c < \"$f\"); " +
+			"case $n in *.syso) [ ${#n} -le 16 ] || n=$(printf '\%.11s' \"$n\").syso;; esac; " +
+			"printf '\%-16.16s\%-12d\%-6d\%-6d\%-8o\%-10d`\\n' \"$n\" 0 0 0 420 \"$s\" >> \"$out\"; " +
+			"cat \"$f\" >> \"$out\"; [ $(($(wc -c < \"$out\") \% 2)) -eq 0 ] || printf '\\000' >> \"$out\"; done",
 			GoPlanner.PackScript)
 
 		// Standard library assembly gets -std

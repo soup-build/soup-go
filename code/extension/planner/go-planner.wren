@@ -286,15 +286,17 @@ class GoPlanner {
 	/// modification time (12), owner (6), group (6), mode (8, octal), size (10), "`\n" - then
 	/// the bytes, padded with a zero byte to an even length. Time, owner and group are 0 as
 	/// `go tool pack r` writes them; the mode is always 644 where pack copies the mode of the
-	/// file. Names are cut to 16 bytes like pack does (pack cuts at a character boundary,
-	/// which only differs for non-ASCII names).
+	/// file. Names are cut to 16 bytes like pack does, keeping a ".syso" ending (pack cuts at
+	/// a character boundary, which only differs for non-ASCII names). The padding byte is
+	/// written when the archive has an odd length after the entry, which is pack's rule.
 	/// </summary>
 	static PackScript {
 		return "set -e; out=$1; shift; cat \"$1\" > \"$out\"; shift; " +
-			"for f in \"$@\"; do s=$(wc -c < \"$f\"); " +
-			"printf '\%-16.16s\%-12d\%-6d\%-6d\%-8o\%-10d`\\n' \"${f##*/}\" 0 0 0 420 \"$s\" >> \"$out\"; " +
+			"for f in \"$@\"; do n=${f##*/}; s=$(wc -c < \"$f\"); " +
+			"case $n in *.syso) [ ${#n} -le 16 ] || n=$(printf '\%.11s' \"$n\").syso;; esac; " +
+			"printf '\%-16.16s\%-12d\%-6d\%-6d\%-8o\%-10d`\\n' \"$n\" 0 0 0 420 \"$s\" >> \"$out\"; " +
 			"cat \"$f\" >> \"$out\"; " +
-			"[ $((s \% 2)) -eq 0 ] || printf '\\000' >> \"$out\"; done"
+			"[ $(($(wc -c < \"$out\") \% 2)) -eq 0 ] || printf '\\000' >> \"$out\"; done"
 	}
 
 	/// <summary>

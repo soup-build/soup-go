@@ -8,8 +8,11 @@ Status: working design for the first implementation. Change this file when the d
 the same binaries `go build ./...` would, plus (optionally) the test binaries `go test -c` would,
 with every compile, assemble, link and test run expressed as its own Soup operation.
 
-Acceptance target: the `cambium` module at `/workspaces/repos/mils/code` (about 1400 Go files,
-490 non-standard packages, 250 standard library packages, assembly, embeds, 97 test packages).
+A recipe can also name packages that belong to no module (`Packages: ['std']`); such a recipe has
+no `go.mod`. That is how the standard library is compiled once and shared (see Shared state).
+
+Acceptance target: the `cambium` module at `/workspaces/repos/mils/code` (961 `go list` entries with
+tests, 250 standard library packages, assembly, embeds, 97 test binaries).
 
 ## Principles
 
@@ -20,20 +23,38 @@ Acceptance target: the `cambium` module at `/workspaces/repos/mils/code` (about 
 3. **No network, no user-level Go state.** `GOPROXY=off`, `GOENV=off`, `GOFLAGS=-mod=readonly`,
    `GOTOOLCHAIN=local`, `GOWORK=off`. Go's cache is a scratch directory inside the target directory.
 4. **Pure planner.** Turning the package list into operations is a pure Wren function with no
-   `Soup.*` calls, so it is unit tested without a toolchain.
+   `Soup.*` calls (`code/extension/planner/`), so it is unit tested without a toolchain.
 5. **Match `go build` flags.** Where a flag choice exists, do what `go build -n` prints, unless this
    document records a deliberate divergence.
+6. **Command lines are stable.** The same sources give byte-identical operations on every
+   generate (sorted keys everywhere, no time stamps, no random names), because Soup finds an
+   operation's previous result by its command line.
 
 ## Environment facts (verified)
 
 - Go 1.27.5 at `/home/vscode/sdk/go1.27.5`. `pkg/tool/linux_amd64` has `asm cgo compile cover fix
   link preprofile vet`. There is **no `pack`** and no precompiled standard library.
 - Patched Soup client: `/workspaces/repos/soup/out/run/bin/soup` (adds the `Go` known language and
-  a Linux monitor fix so a child that prints more than a pipe buffer no longer deadlocks).
+  several Linux monitor and build engine fixes found while building this extension).
   **Use this binary, not `/usr/bin/soup`.**
 - Soup operations cannot set environment variables, and the Linux monitor runs every child with
-  `HOME=/ USER=user1 PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. `/usr/bin/env K=V ... exe`
-  is the launcher when a variable is needed.
+  `HOME=/ USER=user1 PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`. `/usr/bin/env` is the
+  launcher when the environment has to change.
+- **Every Go tool is started as `/usr/bin/env -u HOME -u XDG_CONFIG_HOME <tool> ...`.** `go`,
+  `compile`, `asm` and `link` all open telemetry counters under `$HOME/.config`. With `HOME=/` that
+  is a failed `mkdir /.config` on every tool start, recorded by Soup as an observed file that
+  never exists (which, before the patched client dropped such files, made every Go operation out
+  of date on every build). Without `HOME` the tools do not touch telemetry at all (checked with
+  strace).
+- Soup hands the extension the package and target directories as macros (`/(PACKAGE_name)/`,
+  `/(TARGET_name)/`) that it resolves inside operation arguments. A declared input below the
+  package directory must be written with the macro; the real path is rejected ("File access
+  denied"). Real paths are fine for SDK directories (GOROOT, module cache).
+- An operation is rerun when its command line was not run before, or an observed input or output
+  is newer than the last run or missing.
+- An operation may not declare a directory and a directory inside it as outputs (reported as a
+  circular reference). In-process `WriteFile` (`./writefile.exe`) does not create parent
+  directories.
 - Preprocessor operations: stdout must be one SML document; it is handed to phase 2 as
   `globalState["Preprocessors"][i]["Result"]`. SML needs `,` or newline between table entries and
   list items; a trailing comma before `]` is a parse error (verified), so the template must
@@ -44,6 +65,10 @@ Acceptance target: the `cambium` module at `/workspaces/repos/mils/code` (about 
 - A consumer needs a hand-written `package-lock.sml` (the package service does not know Go, so
   `soup restore` cannot produce one). See `samples/hello/package-lock.sml`.
 - The extension's own `package-lock.sml` must list both `go` and `'soup|go'` in the Wren closure.
+- Put the output root (`OutputRoot` of a `root-recipe.sml`) **outside the Go module directory**
+  when you can. If it is inside, name it so the go command ignores it (a name starting with `.`
+  or `_`), otherwise `./...` walks into it. `out/` at the root of this repository is outside
+  every sample module.
 
 ## Recipe schema
 
@@ -55,15 +80,20 @@ Version: 1.0.0
 Packages: [ './...' ]
 # Build tags. Default [].
 Tags: [ ]
-# Extra flags, appended after the defaults.
+# Extra compile flags for the packages of the main module, after the defaults.
 CompilerFlags: [ ]
+# Extra link flags for every binary, after the defaults.
 LinkerFlags: [ ]
 # Import path of the main package `soup run` starts. Required only when there are several.
 Run: 'cambium/client/cmd/cambium'
+# File names for binaries, by import path. Default: the last element of the import path
+# (the one before it when the last is a major version, v2 and up), or the whole flattened
+# import path when two main packages would get the same name.
+Executables: { 'cambium/tools/gen': 'cambium-gen' }
 Tests: {
 	# Build test binaries. Default false.
 	Build: true
-	# Run test binaries as operations. Default false.
+	# Run test binaries as operations. Default false. Needs Build.
 	Run: true
 	# Import paths (exact, or prefix ending in '/...') whose tests are built but not run.
 	SkipRun: [ ]
@@ -71,139 +101,212 @@ Tests: {
 	Arguments: [ '-test.short' ]
 	# Default '10m'.
 	Timeout: '10m'
+	# Extra environment variables for every test run.
+	Environment: { NAME: 'value' }
 }
 ```
 
-Unsupported in this version, and an error when requested: cgo (`CGO_ENABLED` is always 0), race,
-build modes other than `exe`, PGO, coverage.
+Unsupported in this version, and an error when requested (`Cgo`, `Race`, `Coverage`, `TrimPath`
+set to true, `PGO`, a `BuildMode` other than `exe`): cgo (`CGO_ENABLED` is always 0), race, build
+modes other than `exe`, PGO, coverage, `-trimpath`. The keys are reserved so they can be added
+without changing meaning. Linux only (amd64 and arm64).
+
+The Debug flavor's `-N -l` and `CompilerFlags` apply to packages of the main module only; the
+standard library and third-party modules are always compiled the way `go build` does.
 
 ## Tasks
 
 | Task | Runs after | Job |
 |---|---|---|
 | `InitializeDefaultsTask` | - | `Build.{HostPlatform, System, Architecture, Flavor, GOOS, GOARCH}` from parameters. `x64`→`amd64`, `arm64`→`arm64`. |
-| `ResolveToolsTask` | InitializeDefaults | Find SDK `Go` in `globalState["SDKs"]`. Fill `activeState["Go"]` with tool paths. Host tool directory is `GoRoot/pkg/tool/<hostos>_<hostarch>/`. |
+| `ResolveToolsTask` | InitializeDefaults | Find SDK `Go` in `globalState["SDKs"]`. Fill `activeState["Go"]` with tool paths. |
 | `RecipeBuildTask` | ResolveTools | Recipe → `activeState["Build"]`, with defaults and validation. |
 | `BuildTask` | all | Phase 1: emit the `go list` preprocessor operation. Phase 2: parse, plan, create operations, publish shared state. |
 
 ## Phase 1: the loader operation
 
 ```
-/usr/bin/env GOENV=off GOCACHE=<target>/gocache GOMODCACHE=<ModCache> GOFLAGS=-mod=readonly
-  GOPROXY=off GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0 GOOS=<os> GOARCH=<arch>
-  SOUP_GO_FINGERPRINT=<n>:<checksum>
-  <go> list -deps [-test] [-tags a,b] -f <template> <patterns...>
+/usr/bin/env -u HOME -u XDG_CONFIG_HOME
+  GOENV=off GOCACHE=<target>/gocache-list GOMODCACHE=<ModCache>
+  GOFLAGS='-mod=readonly -buildvcs=false' GOPROXY=off GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0
+  GOOS=<os> GOARCH=<arch> SOUP_GO_FINGERPRINT=<n>:<checksum>
+  <go> list -deps [-test] [-tags a,b] -f <template> -- <patterns...>
 ```
 
 - Working directory: the package directory.
 - `-test` only when `Tests.Build` is true.
-- `SOUP_GO_FINGERPRINT` is a count and checksum over the names of every `.go`, `.s`, `go.mod`,
-  `go.sum` path in `globalState["FileSystem"]`. Soup reruns an operation when its command or an
-  observed input changes; a newly added file changes neither, so the fingerprint makes the command
-  change. (`testdata`, hidden directories and the output directory are skipped.)
+- `-buildvcs=false`: otherwise the go command looks for `.git` and friends above the package
+  directory, outside what the operation may read.
+- `SOUP_GO_FINGERPRINT` is a count and FNV-1a checksum over **every file path** in
+  `globalState["FileSystem"]` (so new Go files, new embedded files and new directories all change
+  it), skipping what the go command never reads: directories starting with `.`, `node_modules`,
+  and directories that hold a `.soup` directory. Soup reruns an operation when its command or an
+  observed input changes; a newly added file changes neither, so the fingerprint makes the
+  command change.
 - The template prints one SML entry per package, keyed by the `ImportPath` as `go list` prints it
-  (test variants look like `p [q.test]`). Fields: `Dir Name Standard Main ForTest GoVersion GoFiles
-  SFiles HFiles EmbedPatterns TestEmbedPatterns XTestEmbedPatterns EmbedFiles Imports ImportMap
-  Incomplete Error`, and `Deps` **only when `Name` is `main`** (it is large; the planner computes
-  closures itself where it needs them, but for main packages `Deps` is authoritative because it
-  includes linker-implied packages).
+  (test variants look like `p [q.test]`). Fields: `Root Target Dir Name Standard MainModule
+  GoVersion ForTest GoFiles SFiles SysoFiles CgoFiles EmbedPatterns TestEmbedPatterns
+  XTestEmbedPatterns EmbedFiles Imports ImportMap DefaultGODEBUG Error`, and `Deps` **only for
+  entries that get linked** (`Name` is `main` and `ForTest` is empty; it is large, and for those
+  it is authoritative because it includes linker-implied packages).
+- Every file name and free text field goes through the template function `urlquery` and is
+  decoded in Wren, so quotes, backslashes and newlines in paths or error messages cannot break
+  the SML. (Import paths cannot contain such characters and are printed as they are.)
+- `Root` and `Target` carry the two directory macros through the operation: Soup replaces them in
+  the arguments with the real directories, the template prints those, and the decoder rewrites
+  every `Dir` and file path that starts with one of them back to the macro. That is how phase 2
+  gets paths it is allowed to declare.
 - `go list -test` writes each generated test main into `GOCACHE` and reports its absolute path in
-  `GoFiles`. That file is a normal input to its compile operation.
-- Any package with a non-empty `Error`, or `CgoFiles`, fails generation with a message naming it.
-- A missing module shows up as an error from `go list`; the message tells the user to run
-  `go mod download`.
+  `GoFiles`. See "Test mains" below for how it reaches the compiler.
+- When `go list` fails (unknown package, missing module, syntax error in `go.mod`, `go` directive
+  newer than the SDK), it exits non-zero, the operation fails and the user sees go's own message;
+  phase 2 never runs. The planner still refuses any entry with a non-empty `Error` or with
+  `CgoFiles`, naming the packages.
 
 ## Phase 2: the planner
 
 Input: the package table, the build configuration, and a map of external archives (see shared
 state). Output: an ordered list of operations plus the tables for shared state.
 
+Skipped entries: `unsafe`; anything in the external archive map; entries without Go files
+(directories that only hold tests: their test variants are separate entries).
+
 ### Naming
 
-`flat(key)`: the list key with `/` → `+`, and a variant suffix ` [q.test]` → `@` + flat(q.test).
-Neither `+` nor `@` can appear in an import path, so the mapping is injective.
+`flat(key)`: the list key with `/` → `,` and a variant suffix ` [q.test]` → `@` + flat(q.test).
+An import path cannot contain `,` or `@` (nor a space or `[`), so the mapping is injective. A
+result longer than 200 bytes is cut and gets `~` plus the FNV-1a hash of the whole name.
+(`+`, the first choice, is legal in import paths.) `strip(key)` removes the variant suffix.
 
 ```
-<target>/obj/<flat>.a              package archive
+<target>/obj/<flat>.a                 package archive
 <target>/obj/<flat>.importcfg
-<target>/obj/<flat>.embedcfg       only with embeds
-<target>/obj/<flat>.asm/           only with assembly: symabis/go_asm.h (empty), symabis/symabis,
-                                   go_asm.h, <file>.o
-<target>/bin/<name>                main packages; name is the last path element
-<target>/test/<flat>.test          test binaries
-<target>/test-tmp/<flat>/          TMPDIR and HOME for a test run
-<target>/tools/pack                pack tool built from GOROOT
-<target>/gocache/                  scratch for go list and the pack bootstrap
+<target>/obj/<flat>.embedcfg          only with embeds
+<target>/obj/<flat>.symabis           only with assembly
+<target>/obj/<flat>.asm/              only with assembly: compile.a, go_asm.h, <file>.o
+<target>/obj/<flat>.compile.a         only with .syso files and no assembly
+<target>/obj/symabis-include/go_asm.h one empty file for every symabis step
+<target>/obj/<flat>.link.importcfg    linked entries
+<target>/bin/<name>                   main packages
+<target>/test/<flat>                  test binaries (flat ends in .test)
+<target>/testmain/<flat>.go           copies of the generated test mains
+<target>/test-tmp/<flat>/             TMPDIR and HOME for a test run
+<target>/gocache-list/                scratch GOCACHE for go list
 ```
 
-Two main packages with the same last element are a generation error naming both.
+One operation, `/usr/bin/env mkdir -p <every directory, sorted>`, creates all directories. It
+declares only the directories directly under the target as outputs (see Environment facts); Soup
+orders every operation that writes below a declared directory after it.
+
+Binary names: see `Executables` in the schema. Two binaries with the same final name are a
+generation error naming both.
+
+### What is linked
+
+An entry is linked when `Name` is `main` and `ForTest` is empty: main packages go to `bin/`, the
+synthesized `p.test` mains go to `test/`. A main package recompiled for its own test
+(`p [p.test]`) also has the name `main` but is a library there: it is compiled with
+`-p <strip(key)>`, like `go test` does.
 
 ### Per package
 
-Skip `unsafe`. If the key is in the external archive map, emit nothing and use that archive.
-
-1. **importcfg** (in-process WriteFile operation). For each entry `I` of `Imports` except `unsafe`
-   and `C`: `packagefile <strip(I)>=<archive(I)>`. For each `src → dst` in `ImportMap` where
-   `strip(dst) != src`: `importmap src=<strip(dst)>`. `strip` removes the ` [q.test]` suffix.
-2. **embedcfg** when `EmbedFiles` is non-empty: JSON `{"Patterns": {pattern: [files]}, "Files":
-   {file: absolute path}}`. Patterns come from `EmbedPatterns` (plus `TestEmbedPatterns` for an
-   in-package test variant, `XTestEmbedPatterns` for the external test package). A file belongs to a
+1. **importcfg** (in-process WriteFile operation). Sorted `importmap src=<strip(dst)>` lines for
+   each `src → dst` in `ImportMap` where `strip(dst) != src`, then `packagefile
+   <strip(I)>=<archive(I)>` for each entry `I` of `Imports` except `unsafe` and `C`. A linked
+   entry also gets `packagefile runtime=...`, as `go build -n` shows.
+2. **embedcfg** when the entry has embed patterns: JSON `{"Patterns": {pattern: [files]}, "Files":
+   {file: absolute path}}`. Patterns come from `EmbedPatterns`, plus `TestEmbedPatterns` for an
+   in-package test variant; the external test package (`p_test [p.test]`) takes
+   `XTestEmbedPatterns` from the entry of `p` built for the same test. A file belongs to a
    pattern (after dropping an `all:` prefix) when the pattern glob-matches the file path or one of
-   its parent directories, using Go `path.Match` rules (`*` does not cross `/`).
-3. **symabis** when `SFiles` is non-empty: write an empty `symabis/go_asm.h`, then
-   `asm -p <pkgpath> -I symabis/ -I <GOROOT>/pkg/include -D GOOS_<os> -D GOARCH_<arch>
-   [-D GOAMD64_v1] -gensymabis -o symabis/symabis <files.s>`.
-4. **compile**: `compile -o <archive> -trimpath "<objdir>=>" -p <pkgpath> [-lang=go1.N] [-std]
-   [-complete] [-symabis ...] [-asmhdr ...] -importcfg <cfg> [-embedcfg <cfg>] -pack -c=4
-   [flavor flags] [CompilerFlags] <files>`.
-   - `pkgpath` is `main` when `Name` is `main`, otherwise `strip(key)`.
-   - `-lang` from `GoVersion`, major.minor only. None for the standard library.
-   - `-complete` when there is no assembly, with the same standard library exceptions cmd/go has.
-   - Working directory is the package `Dir`; source files are passed relative to it, except
-     absolute ones (the generated test main).
-   - Declared inputs: sources, embed files, importcfg, embedcfg, the archive of every direct import.
-   - Flavor `Debug` adds `-N -l` for packages of the main module only. `Release` adds nothing.
-5. **asm** one operation per `.s` file, then **pack** `pack r <archive> <objects...>`.
-   Soup forbids two operations declaring the same output, so compile writes `<flat>.compile.a` for
-   assembly packages and a combine step produces `<flat>.a` (copy then `pack r`, or the builder's
-   equivalent; the final archive must be the declared output of exactly one operation).
+   its parent directories, using Go `path.Match` rules; when a directory matched and the pattern
+   has no `all:`, files with a path element below that directory starting with `.` or `_` are
+   left out. `EmbedFiles` is the list to select from (`go list` has already expanded it).
+3. **symabis** when `SFiles` is non-empty:
+   `asm -p <pkgpath> -trimpath "<obj>=>" -I <obj>/symabis-include/ -I <GOROOT>/pkg/include
+   -D GOOS_<os> -D GOARCH_<arch> [-std] [-D GOAMD64_v1] -gensymabis -o <flat>.symabis <files.s>`.
+4. **compile**: `compile -o <archive> -trimpath "<obj>=>" -p <pkgpath> -lang=go1.N [-std]
+   [-complete] -goversion go<version> [-symabis ...] -c=4 [-N -l] [CompilerFlags] -nolocalimports
+   -importcfg <cfg> [-embedcfg <cfg>] -pack [-asmhdr ...] <files>`.
+   - `pkgpath` is `main` for linked entries, otherwise `strip(key)`.
+   - `-lang` from the module's `go` directive, major.minor only; `go1.16` when the module has
+     none; the SDK's own version for the standard library, which also gets `-std`.
+   - `-complete` when there are no assembly and no `.syso` files, except for the standard library
+     packages cmd/go exempts (`bytes internal/poll net os runtime/metrics runtime/pprof
+     runtime/trace sync syscall time`).
+   - Working directory is the package `Dir`; source files are passed as `./name`, except
+     absolute ones (the copied test main).
+   - Declared inputs: sources, embed files, importcfg, embedcfg, symabis, the archive of every
+     direct import.
+5. **asm**, one operation per `.s` file (same flags as symabis without `-gensymabis`, `-I` on the
+   package's `.asm/` directory where the compiler wrote `go_asm.h`), then **pack**.
+   Soup forbids two operations declaring the same output, so for packages with assembly or
+   `.syso` files the compiler writes `compile.a` and the pack step produces `<flat>.a` as a copy
+   of it with the objects appended.
 
-Every flag list must be checked against `go build -n` output for the same package before it is
-considered done. Record any deliberate difference in the divergence list below.
+   **pack is a `/bin/sh` script** (`GoPlanner.PackScript`, the only copy). The Go distribution
+   ships no pack tool, and building one inside the build (`go build cmd/pack`) costs seconds per
+   recipe and a second Go cache. Appending to an archive is small: per object a 60 byte
+   header (name cut to 16 bytes, time 0, owner 0, group 0, mode 644, size) and the bytes, padded
+   with one zero byte to an even length. `scripts/e2e.sh` checks the result is byte-identical to
+   what `go tool pack r` writes, for `runtime` and a sample package. Known differences: pack
+   records the mode of the object file where the script always writes 644 (what a file created
+   under the default umask has), and pack cuts a long name at a character boundary where the
+   script cuts at 16 bytes (same for ASCII names; the linker does not use the names).
+   **Linux only**: a Windows port needs a real tool for this step.
 
-### Per main package
+Every flag list was checked against `go build -a -n` and `go test -c -a -n` output for
+`samples/multi` (219 distinct compile, asm and link commands, standard library included): after
+normalizing paths the two sets are equal except for the divergences listed below.
 
-`link -o <out> -importcfg <flat>.link.importcfg -buildmode=<as go build -n> [LinkerFlags] <archive>`.
-The link importcfg has `packagefile <strip(D)>=<archive(D)>` for every `D` in `Deps`, variants
-included (a test binary links `p [p.test]` under the name `p`). Declared inputs: every archive.
+### Test mains
 
-Regular main packages (not `*.test`) go to `bin/`; test mains go to `test/`.
+`go list -test` regenerates `<GOCACHE>/.../<hash>-d` files for the test mains whenever it runs,
+with a new time stamp and the same content. Compiling them in place would recompile and relink
+every test binary each time the loader reruns. So each one is copied by its own operation,
+`/bin/sh -c 'cmp -s "$1" "$2" || cp "$1" "$2"'`, to `<target>/testmain/<flat>.go`; the copy only
+changes when the content does, and the compiler reads the copy (with an extra `-trimpath` rule
+that names it `_testmain.go`, as `go test` does).
+
+### Per linked entry
+
+```
+/usr/bin/env -u HOME -u XDG_CONFIG_HOME GOROOT=<GoRoot> link -o <out>
+  -importcfg <flat>.link.importcfg -X=runtime.godebugDefault=<DefaultGODEBUG> -buildmode=exe
+  [-X testing.testBinary=1] [LinkerFlags] <archive>
+```
+
+The link importcfg has `packagefile <strip(key)>=<archive>` for the entry itself, then
+`packagefile <strip(D)>=<archive(D)>` for every `D` in `Deps`, variants included (a test binary
+links `p [p.test]` under the name `p`). `-X testing.testBinary=1` only for test binaries.
+`DefaultGODEBUG` comes from `go list` (it depends on the module's `go` directive and `//go:debug`
+lines). Declared inputs: every archive.
 
 ### Test runs
 
 When `Tests.Run` is true, for each test binary not matched by `SkipRun`:
 
 ```
-/usr/bin/env TMPDIR=<target>/test-tmp/<flat>/ HOME=<target>/test-tmp/<flat>/
-  <target>/test/<flat>.test -test.timeout=<Timeout> [Arguments]
+/usr/bin/env PWD=<Dir> PATH=<GoRoot>/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  TMPDIR=<target>/test-tmp/<flat>/ HOME=<target>/test-tmp/<flat>/ [Tests.Environment, sorted]
+  <target>/test/<flat> -test.paniconexit0 -test.timeout=<Timeout> [Arguments]
 ```
 
-Working directory: the package `Dir`, as `go test` does. A failing test fails the build. A passing
-test is not rerun until the binary or a file it read changes.
+Working directory: the package `Dir`, as `go test` does. The test's output is shown only when it
+fails; the first failing test fails the build and stops it, so later tests do not run (`go test`
+runs every package and reports all failures). A passing test is not rerun until the binary or a
+file it read changes. There is no `go vet` step (`go test` runs a subset of vet first).
 
-### pack bootstrap
-
-One operation builds the pack tool from GOROOT source with the Go command, using the scratch cache:
-`/usr/bin/env GOENV=off GOCACHE=<target>/gocache ... <go> build -o <target>/tools/pack cmd/pack`.
-It is only emitted when some planned package has assembly.
+Tests run inside Soup's sandbox: they may read the package directory, the SDK directories and the
+target directory, and write only below the target directory. `TMPDIR` and `HOME` point there for
+that reason.
 
 ## Shared state
 
 ```
 Language: 'Go'
-Version: '1.0.0'
 Build: {
-	Config: '<goos>/<goarch>/<go version>/<tags>'
+	Config: '<goos>/<goarch>/go<version>/<GoRoot>/<sorted tags>'
 	RunExecutable: '<bin path>'
 	RunArguments: []
 	Executables: { '<import path>': '<bin path>' }
@@ -214,26 +317,42 @@ Build: {
 ```
 
 A Go recipe that lists another Go recipe under `Dependencies.Runtime` merges that recipe's
-`StandardArchives` into the planner's external archive map, after checking `Config` is identical.
-This lets one `go-std` recipe (`Packages: ['std']`) compile the standard library once for every
-consumer. Only standard library archives are shared: third-party and local module packages are
-always compiled by the consuming recipe, because Go selects one version of every module from the
-main module's graph and an archive built under a different selection fails the linker's fingerprint
-check.
+`StandardArchives` into the planner's external archive map, after checking `Config` is identical
+(a different configuration is an error). This lets one `go-std` recipe (`Packages: ['std']`, no
+`go.mod`, see `samples/std`) compile the standard library once for every consumer
+(`samples/hello-shared-std` compiles one package). Only standard library archives are shared:
+third-party and local module packages are always compiled by the consuming recipe, because Go
+selects one version of every module from the main module's graph and an archive built under a
+different selection fails the linker's fingerprint check. Standard library test variants
+(`p [q.test]`) are never shared either.
 
 ## Deliberate divergences from `go build`
 
 - cgo is always off.
-- No build ID, no embedded module or VCS information.
-- `-trimpath` only rewrites the object directory, as `go build` does by default.
-- Debug flavor disables optimization for main-module packages.
-- Tests are build outputs; test runs are operations cached by observed inputs, not by content hash.
+- No build ID (`-buildid`), so binaries are not byte-identical to `go build`'s.
+- No embedded module or VCS information: `runtime/debug.ReadBuildInfo()` returns `ok == false`,
+  and `go version -m <binary>` shows no modules.
+- The linker does not get `-extld=gcc` (only used with cgo).
+- `-c=4` for the compiler; `go build` passes a number that depends on the machine and on how many
+  packages it compiles at once. Soup runs many compiles in parallel already.
+- `-trimpath` only rewrites the object directory, as `go build` does by default. The value differs
+  from go's (`$WORK/b001=>`) but has the same effect.
+- Debug flavor disables optimization and inlining for main-module packages. Release matches
+  `go build`.
+- Tests are build outputs; test runs are operations cached by observed inputs, not by content
+  hash. The first failure stops the build. No vet. `go test` in run mode also links with `-s -w`
+  and passes `-test.testlogfile`; here the binaries are what `go test -c` produces.
+- The generated test main is compiled under the name `<flat>.go` in `testmain/` instead of
+  `_testmain.go` in a work directory (the name recorded in the binary is `_testmain.go` in both).
 - Toolchain switching is disabled. A `go` directive newer than the SDK is an error from `go list`.
+- Go telemetry is off for every tool (no `HOME`).
 
 ## Open items
 
 - `swhere` Go discovery.
 - Environment variables on operations in the Soup core (removes `/usr/bin/env`, needed on Windows).
+- A pack tool for Windows (see pack above).
 - Third-party modules as shared Soup packages (needs restore-time recipe synthesis and a relaxed
   package name grammar).
-- cgo, race, coverage, build modes.
+- cgo, race, coverage, build modes, `-trimpath`, module information in binaries.
+- Running all tests and reporting every failure instead of stopping at the first.
