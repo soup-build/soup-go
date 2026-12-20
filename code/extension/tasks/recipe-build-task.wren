@@ -80,7 +80,8 @@ class RecipeBuildTask is SoupTask {
 
 		build["Executables"] = RecipeBuildTask.StringTable(recipe, "Executables", "Executables")
 		for (entry in build["Executables"]) {
-			if (entry.value == "" || entry.value.contains("/")) {
+			var name = entry.value
+			if (name == "" || name == "." || name == ".." || name.contains("/") || name.startsWith("-")) {
 				Fiber.abort("Recipe property Executables holds an invalid file name for %(entry.key): '%(entry.value)'")
 			}
 		}

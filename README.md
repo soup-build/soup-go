@@ -3,12 +3,13 @@
 A [Soup](https://github.com/SoupBuild/Soup) language extension that builds Go modules.
 
 `go list` decides what has to be built; Soup runs every compile, assemble, link and test as its own
-operation, so Go code gets Soup's incremental builds, sandboxing and dependency graph. The design,
+operation, so Go code gets Soup's incremental builds, file access tracking and dependency graph. The design,
 with every place it differs from `go build`, is in [docs/design.md](docs/design.md).
 
 ## Prerequisites
 
-- Linux, amd64 or arm64.
+- Linux. Developed and tested on amd64, with cross builds to arm64 (`-architecture arm64`).
+  An arm64 host is supported by the code and has not been tried.
 - A Soup client with the `Go` language and the fixes listed under "Required Soup fixes" in
   [docs/design.md](docs/design.md#required-soup-fixes). Today that is the patched client built
   from the `soup` repository next to this one (`/workspaces/repos/soup/out/run/bin/soup`); the
@@ -19,7 +20,8 @@ with every place it differs from `go build`, is in [docs/design.md](docs/design.
 
 ## Register the Go SDK
 
-Add the toolchain to the `SDKs` list in `~/.soup/local-user-config.sml`:
+`swhere` from the patched Soup tree finds a Go toolchain and registers it. By hand: add the
+toolchain to the `SDKs` list in `~/.soup/local-user-config.sml`:
 
 ```
 {
@@ -85,6 +87,7 @@ Then:
 ```
 soup build path/to/module            # binaries in <target>/bin, test binaries in <target>/test
 soup build path/to/module -flavor Release
+soup build path/to/module -architecture arm64   # cross build; tests are built, not run
 soup run path/to/module
 soup target path/to/module           # prints the target directory
 ```
@@ -106,7 +109,7 @@ To compile the standard library once for several modules, give it a recipe of it
 code/extension/           the extension: tasks/ talk to Soup, planner/ is pure logic
 code/extension-tests/     unit tests
 code/test/, code/test-host/   a small Wren test runner
-samples/                  hello, multi, thirdparty, std, hello-shared-std
+samples/                  hello, multi, thirdparty, variants (build tag, .syso), std, hello-shared-std
 scripts/e2e.sh            end to end checks
 docs/design.md            the design
 ```
@@ -120,8 +123,9 @@ SOUP=/path/to/soup ./scripts/e2e.sh         # builds every sample, checks output
 
 `e2e.sh` deletes `out/go` first (set `KEEP=1` to keep it). It compares the sample binaries'
 output with binaries built by `go build`, checks that a second build does nothing, that touching a
-file rebuilds only what depends on it, that new source and embedded files are picked up, and that
-a failing test fails the build.
+file rebuilds only what depends on it, that new source and embedded files are picked up, that
+a failing test fails the build, the Release flavor, a build tag, a `.syso` file, and a cross build
+for the other architecture (ELF machine of every binary, target of every archive).
 
 ## Limitations
 
@@ -132,9 +136,15 @@ a failing test fails the build.
 - Tests: the first failing test binary stops the build (`go test` runs them all); there is no vet
   step; a passing test reruns only when its binary or a file it read changes.
 - Tests get an empty `HOME` below the target directory, a `TMPDIR` of their own below `/tmp/`
-  (`/tmp/sg<hash>/`, not removed by cleaning the output; `Tests.TempDirectory` changes
-  the base), the build's module cache and no network (`GOPROXY=off`). Tests that need Docker, a
+  (`/tmp/sg<hash>`, emptied before every run, not removed by cleaning the output;
+  `Tests.TempDirectory` changes the base), the build's module cache and no network
+  (`GOPROXY=off`). Tests that need Docker, a
   real home directory or other machine state fail or have to be listed under `Tests.SkipRun`.
+- Tests only run when the target architecture is the machine's own; a cross build builds them.
+- A module with a `vendor` directory is built from it, as `go build` does. Workspaces
+  (`go.work`) are off.
+- Nothing is blocked: Soup's Linux monitor records the files an operation touches and does not
+  stop it from reading or writing anywhere the user can.
 - Test runs are cached by what Soup's monitor observed. Tests that touch shared or vanishing
   paths run again on builds where nothing changed, and a test that relies on `SIGSTOP` fails
   under the monitor; see "Soup core: known gaps affecting test-run caching" in the design.

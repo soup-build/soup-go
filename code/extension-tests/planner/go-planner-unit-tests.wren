@@ -41,6 +41,12 @@ class GoPlannerUnitTests {
 		this.ExternalArchives()
 		System.print("GoPlannerUnitTests.Directories")
 		this.Directories()
+		System.print("GoPlannerUnitTests.HandWrittenTestSuffix")
+		this.HandWrittenTestSuffix()
+		System.print("GoPlannerUnitTests.CrossArchitecture")
+		this.CrossArchitecture()
+		System.print("GoPlannerUnitTests.ScratchNames")
+		this.ScratchNames()
 		System.print("GoPlannerUnitTests.Validate")
 		this.Validate()
 		System.print("GoPlannerUnitTests.Deterministic")
@@ -68,6 +74,7 @@ class GoPlannerUnitTests {
 			"TestsArguments": [],
 			"TestsTimeout": "10m",
 			"TestsTempDirectory": "/tmp/",
+			"RealTargetDirectory": "/real/out/",
 			"TestsEnvironment": {},
 			"ExternalArchives": {},
 		}
@@ -81,6 +88,7 @@ class GoPlannerUnitTests {
 			"MainModule": true,
 			"GoVersion": "1.25",
 			"ForTest": "",
+			"TestMain": false,
 			"GoFiles": ["%(name).go"],
 			"SFiles": [],
 			"SysoFiles": [],
@@ -119,9 +127,12 @@ class GoPlannerUnitTests {
 			if (operation.Title == title) {
 				var arguments = operation.Arguments
 				if (operation.Executable != "/usr/bin/env" || arguments[0] != "-u") return operation
-				Assert.ListEqual(["-u", "HOME", "-u", "XDG_CONFIG_HOME"], arguments[0..3])
+				// ... and every one of them is told the target platform
+				Assert.ListEqual(
+					["-u", "HOME", "-u", "XDG_CONFIG_HOME", "GOOS=linux", "GOARCH=amd64", "GOAMD64=v1"],
+					arguments[0..6])
 				var executable = "/usr/bin/env"
-				var rest = arguments[4..-1]
+				var rest = arguments[7..-1]
 				if (rest[0].startsWith("/")) {
 					executable = rest[0]
 					rest = rest[1..-1]
@@ -529,6 +540,7 @@ class GoPlannerUnitTests {
 				},
 			}),
 			"m/textutil.test": this.Package("/src/textutil", "main", {
+				"TestMain": true,
 				"GoFiles": ["/out/gocache-list/8f/8f85-d"],
 				"Imports": ["m/textutil [m/textutil.test]", "m/textutil_test [m/textutil.test]", "testing"],
 				"ImportMap": {
@@ -661,6 +673,7 @@ class GoPlannerUnitTests {
 				"Imports": ["testing"],
 			}),
 			"m/app.test": this.Package("/src/app", "main", {
+				"TestMain": true,
 				"GoFiles": ["/out/gocache-list/aa/aa-d"],
 				"Imports": ["m/app [m/app.test]", "testing"],
 				"ImportMap": { "m/app": "m/app [m/app.test]" },
@@ -699,13 +712,13 @@ class GoPlannerUnitTests {
 				"PATH=/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 				// Short and without commas: see PlanTestRun_
 				// A directory of the test's own below the shared one, made by the launcher
-				"TMPDIR=/tmp/sg7fcb5bf5/",
+				"TMPDIR=/tmp/sg48884aa6",
 				"HOME=/out/t/99d05877/",
 				"GOMODCACHE=/mod",
 				"GOPROXY=off",
 				"ALPHA=first",
 				"ZED=last",
-				"/bin/sh", "-c", "mkdir -p -m 700 \"$TMPDIR\" && exec \"$@\"", "sh",
+				"/bin/sh", "-c", "rm -rf \"$TMPDIR\" && mkdir -m 700 \"$TMPDIR\" && exec \"$@\"", "sh",
 				"/out/test/m,textutil.test",
 				"-test.paniconexit0",
 				"-test.timeout=2m",
@@ -852,9 +865,82 @@ class GoPlannerUnitTests {
 			directories.DeclaredOutput)
 	}
 
+	HandWrittenTestSuffix() {
+		// A program whose import path ends in ".test" is a program, not a test binary
+		var config = this.Config()
+		config["TestsRun"] = true
+		var packages = this.TestPackages()
+		packages["m/tool.test"] = this.Package("/src/tool.test", "main", { "Deps": ["runtime"] })
+		var plan = GoPlanner.new(config).Plan(packages)
+
+		Assert.Equal("/out/bin/tool.test", plan["Executables"]["m/tool.test"])
+		Assert.False(plan["TestExecutables"].containsKey("m/tool"))
+		Assert.False(this.Has(plan, "Test m/tool"))
+		var link = this.Find(plan, "Link m/tool.test")
+		Assert.False(link.Arguments.contains("testing.testBinary=1"))
+		// The real test binary is still one
+		Assert.Equal("/out/test/m,textutil.test", plan["TestExecutables"]["m/textutil"])
+		Assert.True(this.Has(plan, "Test m/textutil"))
+	}
+
+	CrossArchitecture() {
+		var config = this.Config()
+		config["GOARCH"] = "arm64"
+		var packages = {
+			"m/fastsum": this.Package("/src/fastsum", "fastsum", { "SFiles": ["sum_arm64.s"] }),
+			"m/cmd/a": this.Package("/src/cmd/a", "main", { "Imports": ["m/fastsum"], "Deps": ["m/fastsum", "runtime"] }),
+			"runtime": this.Standard("runtime", {}),
+		}
+		var plan = GoPlanner.new(config).Plan(packages)
+		var count = 0
+		for (operation in plan["Operations"]) {
+			if (operation.Executable != "/usr/bin/env" || operation.Arguments[0] != "-u") continue
+			if (operation.Arguments.contains("mkdir")) continue
+			count = count + 1
+			Assert.ListEqual(
+				["-u", "HOME", "-u", "XDG_CONFIG_HOME", "GOOS=linux", "GOARCH=arm64", "GOARM64=v8.0"],
+				operation.Arguments[0..6])
+			Assert.False(operation.Arguments.contains("GOAMD64_v1"))
+			if (operation.Title.startsWith("Assemble ")) {
+				Assert.True(operation.Arguments.contains("GOARCH_arm64"))
+			}
+		}
+
+		// compile x3, symabis, assemble, link
+		Assert.Equal(6, count)
+	}
+
+	ScratchNames() {
+		// The name of a scratch directory follows from the import path alone: the same
+		// with other packages around it, in any order
+		var config = this.Config()
+		config["TestsRun"] = true
+		var alone = this.Find(GoPlanner.new(config).Plan(this.TestPackages()), "Test m/textutil")
+		var packages = this.TestPackages()
+		packages["a/first"] = this.Package("/src/first", "first", {})
+		packages["z/last"] = this.Package("/src/last", "last", {})
+		var crowded = this.Find(GoPlanner.new(config).Plan(packages), "Test m/textutil")
+		Assert.ListEqual(alone.Arguments, crowded.Arguments)
+
+		// Another target directory (flavor, architecture, checkout, user): another
+		// temporary directory, the same scratch name below the target
+		var names = GoPlanner.ShortNames(["m/a.test", "m/b.test"], "/real/out/")
+		var other = GoPlanner.ShortNames(["m/b.test", "m/a.test"], "/real/out-release/")
+		Assert.False(names["m/a.test"] == other["m/a.test"])
+		Assert.False(names["m/a.test"] == names["m/b.test"])
+		Assert.Equal(8, names["m/a.test"].bytes.count)
+		Assert.Equal(names["m/a.test"], GoPlanner.ShortNames(["m/a.test"], "/real/out/")["m/a.test"])
+	}
+
 	Validate() {
 		var packages = {
 			"m/bad": this.Package("/src/bad", "bad", { "Error": "no Go files in /src/bad" }),
+			// What `go list -e` prints for an import that cannot be found
+			"nosuch.example/pkg": this.Package("", "", {
+				"GoFiles": [],
+				"MainModule": false,
+				"Error": "no required module provides package nosuch.example/pkg; to add it:\n\tgo get nosuch.example/pkg",
+			}),
 			"m/cgo": this.Package("/src/cgo", "cgo", { "CgoFiles": ["c.go"] }),
 			"m/ok": this.Package("/src/ok", "ok", {}),
 		}
@@ -862,6 +948,7 @@ class GoPlannerUnitTests {
 		fiber.try()
 		Assert.True(fiber.error.startsWith("Go packages cannot be built:\n"))
 		Assert.True(fiber.error.contains("m/bad: no Go files in /src/bad"))
+		Assert.True(fiber.error.contains("nosuch.example/pkg: no required module provides package nosuch.example/pkg"))
 		Assert.True(fiber.error.contains("m/cgo: uses cgo, which is not supported"))
 		Assert.False(fiber.error.contains("m/ok"))
 	}

@@ -96,6 +96,14 @@ class GoNamingUnitTests {
 		// Stable, and different for a different long name
 		Assert.Equal(flat, GoNaming.Flat(long))
 		Assert.False(flat == GoNaming.Flat(long + "q"))
+		// The marker cannot be part of a name that was not cut: "~" could, it is legal in
+		// import paths
+		Assert.True(flat.contains("@@"))
+		Assert.False(flat.contains("~"))
+		Assert.Equal(16, flat[(flat.indexOf("@@") + 2)..-1].bytes.count)
+		Assert.False(GoNaming.Flat("example.com/a~0123abcd [example.com/q.test]").contains("@@"))
+		Assert.Equal(16, GoNaming.LongHex("x").bytes.count)
+		Assert.False(GoNaming.LongHex("x")[0...8] == GoNaming.LongHex("x")[8..-1])
 	}
 
 	ExecutableName() {

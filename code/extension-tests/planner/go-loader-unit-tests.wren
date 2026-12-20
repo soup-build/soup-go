@@ -26,6 +26,8 @@ class GoLoaderUnitTests {
 		this.Unescape()
 		System.print("GoLoaderUnitTests.Decode")
 		this.Decode()
+		System.print("GoLoaderUnitTests.Decode_TestMain")
+		this.Decode_TestMain()
 	}
 
 	Config() {
@@ -50,16 +52,19 @@ class GoLoaderUnitTests {
 				"GOENV=off",
 				"GOCACHE=/(TARGET_x)/gocache-list",
 				"GOMODCACHE=/mod/",
-				"GOFLAGS=-mod=readonly -buildvcs=false",
+				"GOFLAGS=-buildvcs=false",
 				"GOPROXY=off",
 				"GOTOOLCHAIN=local",
 				"GOWORK=off",
 				"CGO_ENABLED=0",
 				"GOOS=linux",
 				"GOARCH=amd64",
+				"GOAMD64=v1",
 				"SOUP_GO_FINGERPRINT=3:0000abcd",
+				"/bin/sh", "-c", GoLoader.Guard, "sh", "/(TARGET_x)/",
 				"/go/bin/go",
 				"list",
+				"-e",
 				"-deps",
 				"-f",
 				GoLoader.Template("/(PACKAGE_x)/", "/(TARGET_x)/"),
@@ -76,14 +81,24 @@ class GoLoaderUnitTests {
 		config["Packages"] = ["./cmd/...", "./internal/..."]
 		var arguments = GoLoader.Arguments(config, "0:0")
 		Assert.ListEqual(
-			["/go/bin/go", "list", "-deps", "-test", "-tags", "integration,netgo", "-f"],
-			arguments[15..21])
-		Assert.ListEqual(["--", "./cmd/...", "./internal/..."], arguments[23..-1])
+			["/go/bin/go", "list", "-e", "-deps", "-test", "-tags", "integration,netgo", "-f"],
+			arguments[21..28])
+		Assert.ListEqual(["--", "./cmd/...", "./internal/..."], arguments[30..-1])
+
+		config["GOARCH"] = "arm64"
+		arguments = GoLoader.Arguments(config, "0:0")
+		Assert.ListEqual(["GOOS=linux", "GOARCH=arm64", "GOARM64=v8.0"], arguments[12..14])
+		config["GOARCH"] = "riscv64"
+		Assert.Aborts("Unsupported GOARCH: riscv64") { GoLoader.Arguments(config, "0:0") }
 	}
 
 	Template() {
 		var template = GoLoader.Template("/(PACKAGE_x)/", "/(TARGET_x)/")
-		Assert.True(template.startsWith("'{{.ImportPath}}': { Root: '{{urlquery `/(PACKAGE_x)/`}}', Target: '{{urlquery `/(TARGET_x)/`}}', Dir: '{{urlquery .Dir}}', "))
+		// A synthesized test main (its source is an absolute path) is marked in the key
+		Assert.True(template.startsWith(
+			"'{{.ImportPath}}{{if eq .Name \"main\"}}{{if not .ForTest}}{{if .GoFiles}}" +
+			"{{if eq (slice (index .GoFiles 0) 0 1) \"/\"}}#{{end}}{{end}}{{end}}{{end}}': { Root: "))
+		Assert.True(template.contains("': { Root: '{{urlquery `/(PACKAGE_x)/`}}', Target: '{{urlquery `/(TARGET_x)/`}}', Dir: '{{urlquery .Dir}}', "))
 		Assert.True(template.endsWith(" }"))
 		// Separators only between items: SML rejects a trailing comma
 		Assert.True(template.contains("GoFiles: [{{range $index, $item := .GoFiles}}{{if $index}}, {{end}}'{{urlquery $item}}'{{end}}]"))
@@ -95,6 +110,9 @@ class GoLoaderUnitTests {
 		Assert.True(template.contains("DefaultGODEBUG: '{{urlquery .DefaultGODEBUG}}'"))
 		Assert.False(template.contains(",]"))
 		Assert.False(template.contains("\n"))
+		// The launcher refuses the paths that would end a raw string of the template
+		Assert.True(GoLoader.Guard.contains("*\\`*)"))
+		Assert.True(GoLoader.Guard.endsWith("shift; exec \"$@\""))
 	}
 
 	Fingerprint_Stable() {
@@ -125,15 +143,23 @@ class GoLoaderUnitTests {
 		Assert.Equal(base, GoLoader.Fingerprint(["go.mod", {
 			"pkg": ["a.go"],
 			".git": ["HEAD", { "objects": ["x"] }],
-			"node_modules": [{ "left-pad": ["index.js"] }],
+			".hg": ["store"],
 		}]))
 		// A Soup target directory inside the package: found by its ".soup" directory
 		Assert.Equal(base, GoLoader.Fingerprint(["go.mod", {
 			"pkg": ["a.go"],
 			"out": [{ "go": [{ "local": [{ "x": [{ "1.0.0": [{ "hash": [{ ".soup": ["a.bor"], "obj": ["fmt.a"], "bin": ["x"] }] }] }] }] }] }],
 		}]))
-		// Hidden files count, only hidden directories are skipped
+		// Everything else counts: hidden files and directories, node_modules (embeds can
+		// name them)
 		Assert.False(base == GoLoader.Fingerprint(["go.mod", ".env", { "pkg": ["a.go"] }]))
+		Assert.False(base == GoLoader.Fingerprint(["go.mod", { "pkg": ["a.go"], ".assets": ["logo.png"] }]))
+		Assert.False(base == GoLoader.Fingerprint(["go.mod", { "pkg": ["a.go"], "node_modules": ["x.js"] }]))
+		// A ".soup" directory in the package root is skipped, the root itself is not
+		Assert.Equal(base, GoLoader.Fingerprint(["go.mod", { "pkg": ["a.go"], ".soup": ["a.bor"] }]))
+		Assert.False(
+			GoLoader.Fingerprint(["go.mod", { ".soup": ["a.bor"] }]) ==
+			GoLoader.Fingerprint(["go.mod", "new.go", { ".soup": ["a.bor"], "pkg": ["a.go"] }]))
 	}
 
 	Unescape() {
@@ -210,5 +236,53 @@ class GoLoaderUnitTests {
 		Assert.Equal("a=1", packages["m/p"]["DefaultGODEBUG"])
 		Assert.False(packages["m/p"].containsKey("Root"))
 		Assert.False(packages["m/p"].containsKey("Target"))
+	}
+
+	Entry(name, files) {
+		return {
+			"Root": "\%2Freal\%2Fsrc\%2F",
+			"Target": "\%2Freal\%2Fout+dir\%2F",
+			"Dir": "\%2Freal\%2Fsrc\%2Fx",
+			"Name": name,
+			"DefaultGODEBUG": "",
+			"Error": "",
+			"GoFiles": files,
+			"SFiles": [],
+			"SysoFiles": [],
+			"CgoFiles": [],
+			"EmbedPatterns": [],
+			"TestEmbedPatterns": [],
+			"XTestEmbedPatterns": [],
+			"EmbedFiles": [],
+		}
+	}
+
+	Decode_TestMain() {
+		// A hand written main package in a directory named "tool.test", and the main the go
+		// command synthesized for the tests of m/x: only the second is a test main
+		var packages = {
+			"m/tool.test": this.Entry("main", ["main.go"]),
+			"m/x": this.Entry("x", ["x.go"]),
+			"m/x.test#": this.Entry("main", ["\%2Freal\%2Fout+dir\%2Fgocache-list\%2Fab\%2Fabcd-d"]),
+		}
+		Assert.Equal("/real/out dir/", GoLoader.RealTargetDirectory(packages))
+		Assert.Equal("", GoLoader.RealTargetDirectory({}))
+
+		GoLoader.Decode(packages, "/(PACKAGE_x)/", "/(TARGET_x)/")
+		Assert.Equal(3, packages.count)
+		Assert.False(packages["m/tool.test"]["TestMain"])
+		Assert.False(packages["m/x"]["TestMain"])
+		Assert.True(packages["m/x.test"]["TestMain"])
+		Assert.ListEqual(["/(TARGET_x)/gocache-list/ab/abcd-d"], packages["m/x.test"]["GoFiles"])
+
+		// Both under one import path: an error, not one silently replacing the other
+		packages = {
+			"m/x.test": this.Entry("main", ["main.go"]),
+			"m/x": this.Entry("x", ["x.go"]),
+			"m/x.test#": this.Entry("main", ["\%2Freal\%2Fout+dir\%2Fgocache-list\%2Fab\%2Fabcd-d"]),
+		}
+		Assert.Aborts("The main package m/x.test has the import path the go command gives the test binary of m/x.") {
+			GoLoader.Decode(packages, "/(PACKAGE_x)/", "/(TARGET_x)/")
+		}
 	}
 }

@@ -39,7 +39,8 @@ class GoNaming {
 	/// <summary>
 	/// The file name stem for a key. "/" becomes "," and the variant is appended after "@".
 	/// Neither "," nor "@" can appear in an import path, so distinct keys get distinct names.
-	/// Names too long for a file name are cut and completed with a checksum of the whole name.
+	/// Names too long for a file name are cut and completed with "@@" (which the rule above
+	/// never produces) and a 64 bit checksum of the whole name.
 	/// </summary>
 	static Flat(key) {
 		var result
@@ -51,10 +52,10 @@ class GoNaming {
 		}
 
 		if (result.bytes.count > GoNaming.MaxFlatLength) {
-			var keep = GoNaming.MaxFlatLength - 10
+			var keep = GoNaming.MaxFlatLength - 18
 			// Do not cut a UTF-8 sequence in half
 			while (keep > 0 && (result.bytes[keep] & 0xC0) == 0x80) keep = keep - 1
-			result = result[0...keep] + "~" + GoNaming.Hex(GoNaming.Checksum(result))
+			result = result[0...keep] + "@@" + GoNaming.LongHex(result)
 		}
 
 		return result
@@ -149,6 +150,14 @@ class GoNaming {
 		}
 
 		return hash
+	}
+
+	/// <summary>
+	/// Sixteen hexadecimal digits for a string: two 32 bit checksums started from different
+	/// values, for names that must not collide by accident.
+	/// </summary>
+	static LongHex(value) {
+		return GoNaming.Hex(GoNaming.Checksum(value)) + GoNaming.Hex(GoNaming.Checksum(0x9e3779b9, value))
 	}
 
 	/// <summary>

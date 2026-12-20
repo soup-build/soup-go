@@ -28,6 +28,9 @@ import "./go-operation" for GoOperation
 ///   TestsArguments    extra arguments for every test binary
 ///   TestsTimeout      for example "10m"
 ///   TestsTempDirectory  TMPDIR of test runs; "" for a directory per test below the target
+///   RealTargetDirectory the target directory as a real path, to name temporary directories
+///
+/// A package entry is what GoLoader.Decode returns.
 ///   TestsEnvironment  name -> value, extra environment variables for test runs
 ///   ExternalArchives  key -> archive already built by another recipe
 /// </summary>
@@ -47,7 +50,11 @@ class GoPlanner {
 		_external = config["ExternalArchives"]
 		_architectureDefines = GoPlanner.ArchitectureDefines(config["GOARCH"])
 		_languageVersion = GoPlanner.LanguageVersion(config["GoVersion"])
-		_toolPrefix = GoLoader.WithoutHome
+		// Every Go tool is told the target platform. The tools in ToolDirectory are built for
+		// the host and produce code for whatever GOOS and GOARCH name.
+		_toolPrefix = GoLoader.WithoutHome +
+			["GOOS=" + config["GOOS"], "GOARCH=" + config["GOARCH"]] +
+			GoLoader.Architecture(config["GOARCH"])
 	}
 
 	/// <summary>
@@ -166,10 +173,11 @@ class GoPlanner {
 		// Regular main packages first: their file names depend on each other
 		var mains = []
 		for (key in keys) {
-			if (GoPlanner.IsLinked(packages[key]) && !key.endsWith(".test")) mains.add(key)
+			if (GoPlanner.IsLinked(packages[key]) && !packages[key]["TestMain"]) mains.add(key)
 		}
 
 		var names = this.ExecutableNames_(mains)
+		this.NameTestDirectories_(keys)
 
 		for (key in keys) {
 			if (key == "unsafe") continue
@@ -256,7 +264,43 @@ class GoPlanner {
 	}
 
 	/// <summary>
-	/// Fail with one message naming every package that cannot be built.
+	/// The directory names of every test binary: its scratch space below the target
+	/// directory, from a checksum of its flat name, and its temporary directory, from a
+	/// checksum of the real path of the target directory and its flat name - different for
+	/// every checkout, user, flavor and architecture. Eight hexadecimal digits, or sixteen
+	/// for the names whose eight would be the same in this build. A name depends on the
+	/// import paths in the build only, never on their order.
+	/// </summary>
+	NameTestDirectories_(keys) {
+		var tests = []
+		for (key in keys) {
+			if (_packages[key]["TestMain"]) tests.add(key)
+		}
+
+		_scratchNames = GoPlanner.ShortNames(tests, "")
+		_temporaryNames = GoPlanner.ShortNames(tests, _config["RealTargetDirectory"])
+	}
+
+	static ShortNames(keys, prefix) {
+		var counts = {}
+		for (key in keys) {
+			var short = GoNaming.Hex(GoNaming.Checksum(prefix + GoNaming.Flat(key)))
+			counts[short] = (counts[short] || 0) + 1
+		}
+
+		var names = {}
+		for (key in keys) {
+			var value = prefix + GoNaming.Flat(key)
+			var short = GoNaming.Hex(GoNaming.Checksum(value))
+			names[key] = counts[short] > 1 ? GoNaming.LongHex(value) : short
+		}
+
+		return names
+	}
+
+	/// <summary>
+	/// Fail with one message naming every package that cannot be built: the ones the go
+	/// command could not load (the loader runs `go list -e`), and the ones using cgo.
 	/// </summary>
 	static Validate(packages) {
 		var problems = []
@@ -525,7 +569,7 @@ class GoPlanner {
 	/// </summary>
 	PlanLink_(key, package, names) {
 		var flat = GoNaming.Flat(key)
-		var isTest = key.endsWith(".test")
+		var isTest = package["TestMain"]
 		var output
 		if (isTest) {
 			if (_testExecutables.count == 0) _directories.add(_testDirectory)
@@ -603,10 +647,7 @@ class GoPlanner {
 	/// default, a module cache below HOME, would be empty.
 	/// </summary>
 	PlanTestRun_(key, package, flat, executable) {
-		var name = GoNaming.Hex(GoNaming.Checksum(flat))
-		while (_scratchNames.containsKey(name)) name = name + "x"
-		_scratchNames[name] = true
-		var scratch = _testTempDirectory + name + "/"
+		var scratch = _testTempDirectory + _scratchNames[key] + "/"
 		if (!_hasTestRuns) {
 			_hasTestRuns = true
 			_directories.add(_testTempDirectory)
@@ -620,7 +661,7 @@ class GoPlanner {
 		var temporary = scratch
 		var base = _config["TestsTempDirectory"]
 		if (base != "") {
-			temporary = base + "sg" + GoNaming.Hex(GoNaming.Checksum(_target + flat)) + "/"
+			temporary = base + "sg" + _temporaryNames[key]
 		}
 
 		var arguments = [
@@ -657,9 +698,12 @@ class GoPlanner {
 	}
 
 	/// <summary>
-	/// Makes the temporary directory of a test run, private to the user, and runs the test.
+	/// Gives a test run an empty temporary directory, private to the user, and runs the test.
+	/// What an earlier run left behind is removed first. mkdir without -p: when the name is
+	/// taken and could not be removed (somebody else's directory), the operation fails
+	/// instead of using it.
 	/// </summary>
-	static TestScript { "mkdir -p -m 700 \"$TMPDIR\" && exec \"$@\"" }
+	static TestScript { "rm -rf \"$TMPDIR\" && mkdir -m 700 \"$TMPDIR\" && exec \"$@\"" }
 
 	SkipRun_(importPath) {
 		for (pattern in _config["TestsSkipRun"]) {

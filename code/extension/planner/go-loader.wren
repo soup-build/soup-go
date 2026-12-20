@@ -34,7 +34,14 @@ class GoLoader {
 	/// them in operation arguments just before running. The loader prints real paths, and Soup
 	/// only accepts files under the package directory when they are named through the macro.
 	/// So the macros are written into the template: what comes back in Root and Target is what
-	/// they stand for, and Decode can translate the loader's paths back.
+	/// they stand for, and Decode can translate the loader's paths back. They are written as
+	/// Go raw strings, which is why the launcher refuses a path with a back quote (Guard).
+	///
+	/// The main package `go list -test` synthesizes for a test binary has the import path
+	/// "p.test", and so has a hand written main package in a directory named "p.test". The
+	/// synthesized one is recognised by its single source file, an absolute path into the Go
+	/// cache, and gets "#" appended to its key (no import path contains one); Decode takes it
+	/// off again and reports the clash.
 	/// </summary>
 	static Template(packageDirectory, targetDirectory) {
 		var fields = [
@@ -62,7 +69,28 @@ class GoLoader {
 		fields.add("DefaultGODEBUG: '{{urlquery .DefaultGODEBUG}}'")
 		fields.add("Error: '{{if .Error}}{{urlquery .Error.Err}}{{end}}'")
 
-		return "'{{.ImportPath}}': { " + fields.join(", ") + " }"
+		var generated =
+			"{{if eq .Name \"main\"}}{{if not .ForTest}}{{if .GoFiles}}" +
+			"{{if eq (slice (index .GoFiles 0) 0 1) \"/\"}}%(GoLoader.TestMainMark){{end}}{{end}}{{end}}{{end}}"
+		return "'{{.ImportPath}}%(generated)': { " + fields.join(", ") + " }"
+	}
+
+	/// <summary>
+	/// What the template appends to the key of a synthesized test main.
+	/// </summary>
+	static TestMainMark { "#" }
+
+	/// <summary>
+	/// A shell script in front of the go command: it stops with a message when the package
+	/// directory (the working directory) or "$1", the target directory, has a back quote in
+	/// its path, which would end the raw strings of the template early; otherwise it runs
+	/// the rest of its arguments.
+	/// </summary>
+	static Guard {
+		return "case \"$PWD$1\" in *\\`*) " +
+			"echo \"soup-go: the package or target directory has a back quote in its path, " +
+			"which the Go extension does not support: $PWD $1\" >&2; exit 1;; esac; " +
+			"shift; exec \"$@\""
 	}
 
 	static ListTemplate_(field, function) {
@@ -77,13 +105,17 @@ class GoLoader {
 	/// HOME is removed, see WithoutHome. -buildvcs=false stops the go command from looking for
 	/// version control directories above the package, which Soup would record as files that
 	/// are missing and therefore always out of date.
+	///
+	/// There is no -mod flag: the go command then does what `go build` does, it refuses to
+	/// change go.mod (-mod=readonly), or uses the vendor directory when the module has one
+	/// (-mod=vendor).
 	/// </summary>
 	static Environment(config, cache) {
 		return GoLoader.WithoutHome + [
 			"GOENV=off",
 			"GOCACHE=%(cache)",
 			"GOMODCACHE=%(config["ModCache"])",
-			"GOFLAGS=-mod=readonly -buildvcs=false",
+			"GOFLAGS=-buildvcs=false",
 			"GOPROXY=off",
 			"GOTOOLCHAIN=local",
 			"GOWORK=off",
@@ -110,9 +142,14 @@ class GoLoader {
 		var arguments = GoLoader.Environment(config, config["TargetDirectory"] + "gocache-list")
 		arguments.add("GOOS=%(config["GOOS"])")
 		arguments.add("GOARCH=%(config["GOARCH"])")
+		arguments.addAll(GoLoader.Architecture(config["GOARCH"]))
 		arguments.add("SOUP_GO_FINGERPRINT=%(fingerprint)")
+		arguments.addAll(["/bin/sh", "-c", GoLoader.Guard, "sh", config["TargetDirectory"]])
 		arguments.add(config["GoExecutable"])
 		arguments.add("list")
+		// -e: packages that cannot be loaded are listed with their error instead of stopping
+		// at the first one. The planner reports them all.
+		arguments.add("-e")
 		arguments.add("-deps")
 		if (config["TestsBuild"]) arguments.add("-test")
 		if (config["Tags"].count > 0) {
@@ -129,24 +166,39 @@ class GoLoader {
 	}
 
 	/// <summary>
+	/// The environment variable that pins the instruction set level of the target to the
+	/// toolchain default, whatever the machine running the build is: GOAMD64=v1, GOARM64=v8.0.
+	/// </summary>
+	static Architecture(architecture) {
+		if (architecture == "amd64") return ["GOAMD64=v1"]
+		if (architecture == "arm64") return ["GOARM64=v8.0"]
+		Fiber.abort("Unsupported GOARCH: %(architecture)")
+	}
+
+	/// <summary>
 	/// "<count>:<checksum>" over every file path below the package directory, as found in the
 	/// Soup global state "FileSystem" (a list of file names whose last item may be a table of
 	/// sub directories). Soup reruns an operation when its command or a file it read changes.
-	/// A new source file is neither, and embedded files are found by the go command through
-	/// directory listings that Soup does not observe, so the set of paths is made part of the
-	/// loader command.
+	/// The go command reads the directories it lists, so Soup does see a file appear in one of
+	/// those; it does not see a new directory nobody listed yet, nor is it told why a listing
+	/// changed. Making the set of paths part of the loader command covers every case the same
+	/// way: any file added, removed or renamed anywhere runs the loader again.
 	///
-	/// Not descended into: directories starting with ".", directories named "node_modules",
-	/// and Soup target directories (recognised by their ".soup" child) in case the output root
-	/// lies inside the package directory.
+	/// Everything the go command could read is included: hidden directories and files (an
+	/// embed pattern can name them), node_modules, testdata. Left out is only what it never
+	/// reads: version control directories (embedding refuses them), and Soup's own - ".soup"
+	/// and any target directory, recognised by its ".soup" child, in case the output root lies
+	/// inside the package directory. The package directory itself is never taken for one.
 	/// </summary>
 	static Fingerprint(fileSystem) {
 		var state = [0, 2166136261]
-		GoLoader.FingerprintDirectory_(fileSystem, "", state)
+		GoLoader.FingerprintDirectory_(fileSystem, "", state, true)
 		return "%(state[0]):%(GoNaming.Hex(state[1]))"
 	}
 
-	static FingerprintDirectory_(entries, prefix, state) {
+	static SkippedDirectories_ { [".git", ".hg", ".svn", ".bzr", ".soup"] }
+
+	static FingerprintDirectory_(entries, prefix, state, isRoot) {
 		var names = []
 		var children = null
 		for (entry in entries) {
@@ -157,7 +209,7 @@ class GoLoader {
 			}
 		}
 
-		if (children != null && children.containsKey(".soup")) return
+		if (!isRoot && children != null && children.containsKey(".soup")) return
 
 		if (names.count > 0) {
 			// One checksum pass per directory rather than per file
@@ -167,21 +219,32 @@ class GoLoader {
 
 		if (children != null) {
 			for (child in GoNaming.Sort(children.keys.toList)) {
-				if (child.startsWith(".") || child == "node_modules") continue
-				GoLoader.FingerprintDirectory_(children[child], prefix + child + "/", state)
+				if (GoLoader.SkippedDirectories_.contains(child)) continue
+				GoLoader.FingerprintDirectory_(children[child], prefix + child + "/", state, false)
 			}
 		}
 	}
 
 	/// <summary>
+	/// The real target directory, as the loader printed it, or "" for an empty table. Call
+	/// before Decode.
+	/// </summary>
+	static RealTargetDirectory(packages) {
+		for (entry in packages) return GoLoader.Unescape(entry.value["Target"])
+		return ""
+	}
+
+	/// <summary>
 	/// Decode the package table printed by the loader, in place, and return it.
 	/// Paths under the package and target directories are rewritten to start with the macro
-	/// (packageDirectory, targetDirectory) Soup knows them by.
+	/// (packageDirectory, targetDirectory) Soup knows them by. Every entry gets "TestMain":
+	/// whether it is the main package the go command synthesized for a test binary.
 	/// </summary>
 	static Decode(packages, packageDirectory, targetDirectory) {
 		var lists = GoLoader.EncodedLists
 		var root = null
 		var target = null
+		var marked = []
 		for (entry in packages) {
 			var package = entry.value
 			if (root == null) {
@@ -191,6 +254,8 @@ class GoLoader {
 
 			package.remove("Root")
 			package.remove("Target")
+			package["TestMain"] = entry.key.endsWith(GoLoader.TestMainMark)
+			if (package["TestMain"]) marked.add(entry.key)
 
 			var directory = GoLoader.Unescape(package["Dir"])
 			if ((directory + "/").startsWith(root)) {
@@ -218,6 +283,17 @@ class GoLoader {
 					}
 				}
 			}
+		}
+
+		for (key in marked) {
+			var importPath = key[0...(key.bytes.count - GoLoader.TestMainMark.bytes.count)]
+			if (packages.containsKey(importPath)) {
+				Fiber.abort(
+					"The main package %(importPath) has the import path the go command gives the test " +
+					"binary of %(importPath[0..-6]). Rename its directory, or leave one of the two out of Packages.")
+			}
+
+			packages[importPath] = packages.remove(key)
 		}
 
 		return packages

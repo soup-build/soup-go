@@ -24,6 +24,8 @@ class BuildTaskUnitTests {
 		this.Phase2_SharedStandardLibrary()
 		System.print("BuildTaskUnitTests.Phase2_ConfigurationMismatch")
 		this.Phase2_ConfigurationMismatch()
+		System.print("BuildTaskUnitTests.Phase2_CrossArchitecture")
+		this.Phase2_CrossArchitecture()
 	}
 
 	Setup() {
@@ -48,6 +50,7 @@ class BuildTaskUnitTests {
 		activeState["Build"] = {
 			"GOOS": "linux",
 			"GOARCH": "amd64",
+			"HostGOARCH": "amd64",
 			"Flavor": "Release",
 			"Packages": ["./..."],
 			"Tags": [],
@@ -137,16 +140,19 @@ class BuildTaskUnitTests {
 				"GOENV=off",
 				"GOCACHE=/(TARGET_hello)/gocache-list",
 				"GOMODCACHE=/mod/",
-				"GOFLAGS=-mod=readonly -buildvcs=false",
+				"GOFLAGS=-buildvcs=false",
 				"GOPROXY=off",
 				"GOTOOLCHAIN=local",
 				"GOWORK=off",
 				"CGO_ENABLED=0",
 				"GOOS=linux",
 				"GOARCH=amd64",
+				"GOAMD64=v1",
 				"SOUP_GO_FINGERPRINT=" + GoLoader.Fingerprint(["go.mod", "main.go", "recipe.sml"]),
+				"/bin/sh", "-c", GoLoader.Guard, "sh", "/(TARGET_hello)/",
 				"/go/bin/go",
 				"list",
+				"-e",
 				"-deps",
 				"-f",
 				GoLoader.Template("/(PACKAGE_hello)/", "/(TARGET_hello)/"),
@@ -168,9 +174,10 @@ class BuildTaskUnitTests {
 		var after = SoupTest.preprocessorOperations[0].arguments
 
 		// A new file changes the loader command, and with it only the fingerprint
-		Assert.False(before[14] == after[14])
-		before[14] = ""
-		after[14] = ""
+		Assert.True(before[15].startsWith("SOUP_GO_FINGERPRINT="))
+		Assert.False(before[15] == after[15])
+		before[15] = ""
+		after[15] = ""
 		Assert.ListEqual(before, after)
 	}
 
@@ -283,6 +290,33 @@ class BuildTaskUnitTests {
 			},
 		}
 
+		// Archives built for another architecture are refused
 		Assert.Aborts("Standard library archives cannot be shared") { BuildTask.evaluate() }
+	}
+
+	Phase2_CrossArchitecture() {
+		this.SetupPhase2()
+		var build = SoupTest.activeState["Build"]
+		build["GOARCH"] = "arm64"
+		build["Tests"]["Build"] = true
+		build["Tests"]["Run"] = true
+		BuildTask.evaluate()
+
+		// Every tool is told the target, and tests are not run
+		Assert.True(SoupTest.logs.contains(
+			"WARNING: Tests are built but not run: the target architecture is arm64, this machine is amd64"))
+		Assert.Equal(
+			"Tests are built but not run: the target architecture is arm64, this machine is amd64",
+			SoupTest.operations[-1].title)
+		for (operation in SoupTest.operations) {
+			Assert.False(operation.title.startsWith("Test "))
+			if (operation.title.startsWith("Compile ") || operation.title.startsWith("Link ")) {
+				Assert.ListEqual(
+					["-u", "HOME", "-u", "XDG_CONFIG_HOME", "GOOS=linux", "GOARCH=arm64", "GOARM64=v8.0"],
+					operation.arguments[0..6])
+			}
+		}
+
+		Assert.Equal("linux/arm64/go1.27.5//go//", SoupTest.sharedState["Build"]["Config"])
 	}
 }

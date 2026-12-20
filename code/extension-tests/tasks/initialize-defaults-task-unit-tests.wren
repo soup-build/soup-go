@@ -15,6 +15,8 @@ class InitializeDefaultsTaskUnitTests {
 		this.Defaults()
 		System.print("InitializeDefaultsTaskUnitTests.Parameters")
 		this.Parameters()
+		System.print("InitializeDefaultsTaskUnitTests.HostFromSDK")
+		this.HostFromSDK()
 		System.print("InitializeDefaultsTaskUnitTests.Unsupported")
 		this.Unsupported()
 	}
@@ -41,6 +43,7 @@ class InitializeDefaultsTaskUnitTests {
 					"Flavor": "Debug",
 					"GOOS": "linux",
 					"GOARCH": "amd64",
+					"HostGOARCH": "amd64",
 				},
 			},
 			SoupTest.activeState)
@@ -54,7 +57,34 @@ class InitializeDefaultsTaskUnitTests {
 		var build = SoupTest.activeState["Build"]
 		Assert.Equal("arm64", build["Architecture"])
 		Assert.Equal("arm64", build["GOARCH"])
+		Assert.Equal("amd64", build["HostGOARCH"])
 		Assert.Equal("Release", build["Flavor"])
+	}
+
+	HostFromSDK() {
+		// Without the parameter the target is the machine the Go SDK was installed for
+		this.Setup("Linux", {})
+		SoupTest.globalState["SDKs"] = [
+			{ "Name": "Other", "Properties": { "Arch": "riscv64" } },
+			{ "Name": "Go", "Properties": { "Arch": "arm64" } },
+		]
+		InitializeDefaultsTask.evaluate()
+		var build = SoupTest.activeState["Build"]
+		Assert.Equal("arm64", build["Architecture"])
+		Assert.Equal("arm64", build["GOARCH"])
+		Assert.Equal("arm64", build["HostGOARCH"])
+
+		// The parameter picks the target, the SDK still names the host
+		this.Setup("Linux", { "Architecture": "x64" })
+		SoupTest.globalState["SDKs"] = [{ "Name": "Go", "Properties": { "Arch": "arm64" } }]
+		InitializeDefaultsTask.evaluate()
+		build = SoupTest.activeState["Build"]
+		Assert.Equal("amd64", build["GOARCH"])
+		Assert.Equal("arm64", build["HostGOARCH"])
+
+		this.Setup("Linux", {})
+		SoupTest.globalState["SDKs"] = [{ "Name": "Go", "Properties": { "Arch": "s390x" } }]
+		Assert.Aborts("unsupported Arch: s390x") { InitializeDefaultsTask.evaluate() }
 	}
 
 	Unsupported() {

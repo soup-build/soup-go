@@ -94,14 +94,25 @@ class BuildTask is SoupTask {
 			Fiber.abort("Expected the result of one loader operation, found %(preprocessors.count).")
 		}
 
-		var packages = GoLoader.Decode(
-			preprocessors[0]["Result"], config["PackageDirectory"], config["TargetDirectory"])
+		var result = preprocessors[0]["Result"]
+		config["RealTargetDirectory"] = GoLoader.RealTargetDirectory(result)
+		var packages = GoLoader.Decode(result, config["PackageDirectory"], config["TargetDirectory"])
 		if (packages.count == 0) {
 			Fiber.abort("The Packages patterns %(config["Packages"]) match no Go packages.")
 		}
 
 		var configuration = BuildTask.Configuration(config)
 		config["ExternalArchives"] = BuildTask.ExternalArchives(globalState, configuration)
+
+		// A test binary for another architecture cannot run here. Messages of a task are not
+		// shown by `soup build`, the title of an operation is: one that does nothing says so.
+		var testsNotRun = null
+		if (config["TestsRun"] && build["GOARCH"] != build["HostGOARCH"]) {
+			testsNotRun = "Tests are built but not run: the target architecture is %(build["GOARCH"]), " +
+				"this machine is %(build["HostGOARCH"])"
+			Soup.warning(testsNotRun)
+			config["TestsRun"] = false
+		}
 
 		var plan = GoPlanner.new(config).Plan(packages)
 
@@ -113,6 +124,10 @@ class BuildTask is SoupTask {
 				operation.WorkingDirectory,
 				operation.DeclaredInput,
 				operation.DeclaredOutput)
+		}
+
+		if (testsNotRun != null) {
+			Soup.createOperation(testsNotRun, GoPlanner.Environment, ["true", testsNotRun], config["TargetDirectory"], [], [])
 		}
 
 		Soup.info("Go packages: %(packages.count), operations: %(plan["Operations"].count)")

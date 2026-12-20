@@ -36,7 +36,9 @@ class InitializeDefaultsTask is SoupTask {
 
 		var hostPlatform = context["HostPlatform"]
 
-		var architecture = "x64"
+		// The machine running the build: what the registered Go SDK was installed for
+		var hostArchitecture = InitializeDefaultsTask.HostArchitecture(globalState)
+		var architecture = hostArchitecture
 		var flavor = "Debug"
 		var system = ""
 		var goos = ""
@@ -61,14 +63,7 @@ class InitializeDefaultsTask is SoupTask {
 			Fiber.abort("Unknown Flavor: %(flavor). Expected Debug or Release.")
 		}
 
-		var goarch = ""
-		if (architecture == "x64") {
-			goarch = "amd64"
-		} else if (architecture == "arm64") {
-			goarch = "arm64"
-		} else {
-			Fiber.abort("Unsupported Architecture: %(architecture). Expected x64 or arm64.")
-		}
+		var goarch = InitializeDefaultsTask.GoArchitecture(architecture)
 
 		// Save the internal parameters
 		build["HostPlatform"] = hostPlatform
@@ -77,5 +72,34 @@ class InitializeDefaultsTask is SoupTask {
 		build["Flavor"] = flavor
 		build["GOOS"] = goos
 		build["GOARCH"] = goarch
+		build["HostGOARCH"] = InitializeDefaultsTask.GoArchitecture(hostArchitecture)
+	}
+
+	/// <summary>
+	/// The Soup architecture name of the host: from the Arch property of the Go SDK
+	/// registration ("amd64", "arm64"), x64 when there is none.
+	/// </summary>
+	static HostArchitecture(globalState) {
+		if (globalState.containsKey("SDKs")) {
+			for (sdk in globalState["SDKs"]) {
+				if (sdk.containsKey("Name") && sdk["Name"] == "Go" && sdk.containsKey("Properties")) {
+					var properties = sdk["Properties"]
+					if (properties.containsKey("Arch")) {
+						var value = properties["Arch"]
+						if (value == "amd64") return "x64"
+						if (value == "arm64") return "arm64"
+						Fiber.abort("The Go SDK registration has an unsupported Arch: %(value). Expected amd64 or arm64.")
+					}
+				}
+			}
+		}
+
+		return "x64"
+	}
+
+	static GoArchitecture(architecture) {
+		if (architecture == "x64") return "amd64"
+		if (architecture == "arm64") return "arm64"
+		Fiber.abort("Unsupported Architecture: %(architecture). Expected x64 or arm64.")
 	}
 }

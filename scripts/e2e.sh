@@ -57,7 +57,12 @@ must_be_idle() {
 	for title in "${BUILD_STEPS[@]}" "Load Go packages" "Test "; do must_not_run "$title"; done
 }
 
-target() { "$SOUP" target "$SAMPLES/$1" | tail -1; }
+# target <sample> [soup arguments]: the target directory of a build
+target() {
+	local sample=$1
+	shift
+	"$SOUP" target "$SAMPLES/$sample" "$@" | tail -1
+}
 
 expect_output() {
 	local what=$1 expected=$2 actual=$3
@@ -232,5 +237,71 @@ first_must_run "Compile example.com/hello-shared-std$"
 expect_output "hello-shared-std" "HELLO FROM A SHARED STANDARD LIBRARY 1" "$("$SHARED/bin/hello-shared-std")"
 must_build hello-shared-std
 must_be_idle
+
+###############################################################################
+step "variants: a build tag and a prebuilt object file (.syso)"
+must_build variants
+VARIANTS=$(target variants)
+(cd "$SAMPLES/variants" && "$GO" build -tags fancy -o "$WORK/go-variants" .) || fail "go build variants"
+expect_output "variants" "$("$WORK/go-variants")" "$("$VARIANTS/bin/variants")"
+expect_output "variants" "flavor: fancy
+blob: 20261220 (syso)" "$("$VARIANTS/bin/variants")"
+"$WORK/pack" t "$VARIANTS/obj/example.com,variants,blob.a" | grep -q '\.syso$' || fail "the .syso file is not in the archive of its package"
+must_build variants
+must_be_idle
+
+###############################################################################
+step "multi: Release flavor"
+must_build multi -flavor Release
+RELEASE=$(target multi -flavor Release)
+[ "$RELEASE" != "$MULTI" ] || fail "Release and Debug share a target directory"
+first_must_run "Compile example.com/multi/greet$"
+first_must_run "Test example.com/multi/greet$"
+expect_output "multi cmd/a (Release)" "$("$WORK/go-a")" "$("$RELEASE/bin/a")"
+if cmp -s "$RELEASE/bin/a" "$MULTI/bin/a"; then fail "the Release binary is the Debug binary"; fi
+# Debug turns optimisation off for the main module (-N -l): its code is larger
+[ "$(stat -c %s "$RELEASE/bin/a")" -lt "$(stat -c %s "$MULTI/bin/a")" ] || fail "the Release binary is not smaller than the Debug one"
+must_build multi -flavor Release
+must_be_idle
+must_build multi
+must_be_idle
+
+###############################################################################
+# elf_machine <file>: the e_machine field of an ELF file, as od prints it
+elf_machine() { od -An -t x2 -j 18 -N 2 "$1" | tr -d ' '; }
+HOST_MACHINE=$(elf_machine "$MULTI/bin/a")
+case "$HOST_MACHINE" in
+	003e) CROSS=arm64; CROSS_MACHINE=00b7 ;;
+	00b7) CROSS=x64; CROSS_MACHINE=003e ;;
+	*) fail "unexpected ELF machine of a host binary: $HOST_MACHINE" ;;
+esac
+CROSS_GOARCH=${CROSS/x64/amd64}
+
+step "multi: cross build for $CROSS, tests built and not run"
+must_build multi -architecture $CROSS
+CROSSDIR=$(target multi -architecture $CROSS)
+[ "$CROSSDIR" != "$MULTI" ] || fail "$CROSS and the host architecture share a target directory"
+must_not_run "Test "
+first_must_run "Tests are built but not run"
+first_must_run "Assemble internal/cpu cpu.s"
+for file in "$CROSSDIR"/bin/a "$CROSSDIR"/bin/b "$CROSSDIR"/test/*; do
+	[ "$(elf_machine "$file")" = "$CROSS_MACHINE" ] || fail "$file is not a $CROSS binary (ELF machine $(elf_machine "$file"))"
+done
+[ "$(ls "$CROSSDIR/test/" | wc -l)" -eq 4 ] || fail "expected 4 test binaries for $CROSS"
+# Every archive, the standard library included, holds objects for the target
+count=0
+for archive in "$CROSSDIR"/obj/*.a; do
+	head -c 256 "$archive" | grep -a -q "^go object linux $CROSS_GOARCH " || fail "$archive is not compiled for $CROSS_GOARCH"
+	count=$((count + 1))
+done
+echo "   $count archives, 2 binaries and 4 test binaries for linux/$CROSS_GOARCH"
+must_build multi -architecture $CROSS
+must_be_idle
+
+step "hello-shared-std: cross build for $CROSS with the standard library of the dependency"
+must_build hello-shared-std -architecture $CROSS
+CROSSSHARED=$(target hello-shared-std -architecture $CROSS)
+[ "$(elf_machine "$CROSSSHARED/bin/hello-shared-std")" = "$CROSS_MACHINE" ] || fail "hello-shared-std is not a $CROSS binary"
+[ "$(ls "$CROSSSHARED/obj/" | grep -c '\.a$')" -eq 1 ] || fail "hello-shared-std ($CROSS) has standard library archives of its own"
 
 echo "PASS"

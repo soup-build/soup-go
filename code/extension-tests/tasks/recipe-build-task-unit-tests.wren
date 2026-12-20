@@ -123,7 +123,11 @@ class RecipeBuildTaskUnitTests {
 			this.Evaluate({ "Tests": { "Environment": { "A": 1 } } })
 		}
 		Assert.Aborts("invalid variable name") { this.Evaluate({ "Tests": { "Environment": { "A=B": "1" } } }) }
-		Assert.Aborts("Executables holds an invalid file name") { this.Evaluate({ "Executables": { "m/a": "bin/a" } }) }
+		for (name in ["bin/a", "", ".", "..", "-o", "--help", "/a"]) {
+			Assert.Aborts("Executables holds an invalid file name") { this.Evaluate({ "Executables": { "m/a": name } }) }
+		}
+
+		this.Evaluate({ "Executables": { "m/a": "a.b-c_d", "m/b": ".hidden", "m/c": "..." } })
 		Assert.Aborts("Run must be a string") { this.Evaluate({ "Run": ["a"] }) }
 	}
 }
