@@ -119,6 +119,8 @@ h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; li
 h1 { font-size: clamp(32px, 5vw, 46px); font-weight: 700; letter-spacing: -0.01em; }
 h2 { font-size: 27px; font-weight: 700; }
 h3 { font-size: 18px; font-weight: 500; }
+#status > h3 { margin: 30px 0 10px; }
+#status > .summary { margin-top: 16px; }
 p { margin: 0; max-width: 68ch; }
 .lede p { font-size: 18px; color: var(--ink-soft); }
 section { display: flex; flex-direction: column; gap: 18px; scroll-margin-top: 24px; }
@@ -404,7 +406,7 @@ Tests: { Build: true, Run: false }</code></pre>
         <table>
           <thead><tr><th>Concern</th><th>Severity</th><th>Detail</th></tr></thead>
           <tbody>
-            <tr><td>Environment variables</td><td><span class="pill bad">blocks cgo, cross-compile</span></td><td>Operations cannot set an environment and the Linux monitor discards one. <code>/usr/bin/env</code> is a Linux stopgap. Windows needs the core change.</td></tr>
+            <tr><td>Environment variables</td><td><span class="pill bad">blocks cgo, Windows</span></td><td>Operations cannot set an environment and the Linux monitor discards one. <code>/usr/bin/env</code> is a Linux stopgap. Windows needs the core change.</td></tr>
             <tr><td>Static package graph</td><td><span class="pill bad">blocks sharing</span></td><td>Extensions cannot add packages at generate time. Third-party modules must be compiled inside the consumer or materialized at restore.</td></tr>
             <tr><td>Package naming</td><td><span class="pill bad">blocks publishing</span></td><td>Soup names match <code>[a-z0-9]+(-[a-z0-9]+)*</code>. <code>github.com/foo/bar/v2</code> cannot be a package name without a relaxed grammar or escaping.</td></tr>
             <tr><td>Whole-program version selection</td><td><span class="pill warn">design limit</span></td><td>Go picks one version per module from the main module's graph. A dependency compiled alone with its own selection can fail the linker's fingerprint check.</td></tr>
@@ -412,7 +414,7 @@ Tests: { Build: true, Run: false }</code></pre>
             <tr><td>cgo</td><td><span class="pill warn">deferred</span></td><td>External linking spawns a C compiler and uses temp directories. <code>#cgo pkg-config</code> probes the host. Default is off, which differs from Go.</td></tr>
             <tr><td>Restore</td><td><span class="pill warn">manual for now</span></td><td>The package service does not know the Go language, so <code>soup restore</code> cannot generate a lock for a Go recipe.</td></tr>
             <tr><td>Windows monitor</td><td><span class="pill warn">unverified</span></td><td>Go binaries skip the C runtime and call NT APIs directly. Soup has no <code>NtCreateFile</code> hook.</td></tr>
-            <tr><td>Linux monitor gaps</td><td><span class="pill warn">known findings</span></td><td><code>unlinkat</code> is not traced and directory-relative paths are not resolved.</td></tr>
+            <tr><td>Linux monitor gaps</td><td><span class="pill warn">partly fixed</span></td><td><code>unlinkat</code> and directory-relative paths are now handled. <code>stat</code> is still not traced. See the implementation status.</td></tr>
             <tr><td>Test sandboxing</td><td><span class="pill warn">partial</span></td><td>Tests that need Docker, a network or writes outside the target directory cannot run as monitored operations.</td></tr>
           </tbody>
         </table>
@@ -441,7 +443,70 @@ Tests: { Build: true, Run: false }</code></pre>
 
     <section id="status">
       <h2>Implementation status</h2>
-      <p id="status-text">This report was written before the first implementation. The status of the <code>soup-go</code> folder is recorded in its <code>README.md</code> and updated here when the build of the cambium module is verified.</p>
+      <p id="status-text">A first implementation exists in the <code>soup-go</code> folder and builds the whole <code>cambium</code> module, every Go package in the <code>mils</code> repository, under a patched Soup client. It went through two independent review rounds. The extension design held up; most of the defects found were in the Soup core, and several remain open.</p>
+      <div class="summary">
+        <div><strong>961 packages, 7 binaries</strong><span>Clean build with 92 test binaries in about 1 min 52 s on 8 cores. Native <code>go build</code> takes 42 s.</span></div>
+        <div><strong>91 of 92 test packages pass</strong><span>Clean build with test runs: about 3 min 15 s. One package is skipped because it relies on <code>SIGSTOP</code>.</span></div>
+        <div><strong>No-op rebuild in 1 s</strong><span>With tests built but not run, nothing executes. With test runs on, 9 test operations rerun, about 70 s.</span></div>
+        <div><strong>Same commands as Go</strong><span>Compile, assemble and link command lines for the sample match <code>go build -a -n</code>: 219 of 219 on amd64, 211 of 211 on arm64.</span></div>
+      </div>
+
+      <h3>What was built</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Part</th><th>State</th><th>Detail</th></tr></thead>
+          <tbody>
+            <tr><td>Loader</td><td><span class="pill good">done</span></td><td>One preprocessor operation runs <code>go list -e -deps -test</code> with a template that emits SML. A fingerprint of the source tree makes it rerun where Go only stats a path.</td></tr>
+            <tr><td>Planner</td><td><span class="pill good">done</span></td><td>Pure Wren. Compile, symbol ABI, assembly, pack, embed configuration, import configuration, link, test variants and recompiled dependents. Vendored modules work.</td></tr>
+            <tr><td>Standard library</td><td><span class="pill good">done</span></td><td>Compiled in the recipe by default, or shared through a <code>std</code> recipe keyed by OS, architecture, version, root and tags.</td></tr>
+            <tr><td>Tests</td><td><span class="pill good">done</span></td><td>Test binaries are outputs. Runs are operations with a private, emptied <code>HOME</code> and a mode 700 temp directory under <code>/tmp</code> that is removed afterwards.</td></tr>
+            <tr><td>Cross-compilation</td><td><span class="pill good">linux arm64</span></td><td>Every tool gets the target OS and architecture. Tests are built and not run. An arm64 host is untested.</td></tr>
+            <tr><td>Pack</td><td><span class="pill warn">Linux only</span></td><td>Go 1.27 ships no <code>pack</code>. A shell step appends to the archive, byte-identical to <code>go tool pack r</code>.</td></tr>
+            <tr><td>cgo, restore, Windows</td><td><span class="pill bad">not started</span></td><td>cgo files are ignored as with <code>CGO_ENABLED=0</code>. Locks are written by hand. Nothing was tried on Windows.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>What the plan got wrong</h3>
+      <ul>
+        <li><strong>The loader.</strong> The plan parsed <code>go.mod</code> and source files in Wren. Using <code>go list</code> as a preprocessor operation was far less code and keeps build constraints, embeds and test variants exactly Go's.</li>
+        <li><strong>Environment variables.</strong> Listed as blocking cross-compilation. Launching tools through <code>/usr/bin/env</code> was enough on Linux, including for arm64.</li>
+        <li><strong>The cost of the core.</strong> The plan expected two small core changes. Building a real module needed eighteen, almost all in the Linux monitor and the incremental state.</li>
+      </ul>
+
+      <h3>Soup core changes made</h3>
+      <p>All are uncommitted edits in the local <code>soup</code> checkout, built into a separate client. Soup's own unit tests pass with them; two tests had their expected file requests extended.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Area</th><th>Change</th></tr></thead>
+          <tbody>
+            <tr><td>Language</td><td><code>Go</code> added to the known languages. <code>swhere</code> discovers the Go SDK.</td></tr>
+            <tr><td>Monitor output</td><td>Standard output and error are drained by a thread. A tool writing more than a pipe buffer used to hang.</td></tr>
+            <tr><td>Monitor tracing</td><td><code>unlinkat</code> traced. Paths resolved against directory descriptors and the task's own working directory. Executed programs recorded as inputs. Failed writes and deletes not recorded. <code>openat2</code> flags read correctly. Short names at unaligned addresses no longer gain trailing NUL bytes.</td></tr>
+            <tr><td>Monitor processes</td><td>Fatal signals reported as 128 plus the signal. Real <code>SIGTRAP</code> delivered. Exec from a threaded process handled. Tasks that die mid-read tolerated. Leftover processes ended with the operation.</td></tr>
+            <tr><td>Incremental state</td><td>Directory write time recorded for the package root. Write times of Soup's own state files invalidated after saving. Written files closed before their time is taken. Results saved with a regenerated graph and on any exception. Results older than their graph discarded.</td></tr>
+            <tr><td>Generate</td><td>Recursive child sets memoized. The old code was exponential on Go's wide graphs.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>Open problems</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Problem</th><th>Severity</th><th>Detail</th></tr></thead>
+          <tbody>
+            <tr><td>Test-run caching</td><td><span class="pill bad">can be wrong</span></td><td><code>stat</code> and <code>access</code> are not traced. A test that only checks that a file exists is not rerun when the file is deleted. <code>go test</code> would rerun it.</td></tr>
+            <tr><td>Test-run caching</td><td><span class="pill warn">slow</span></td><td>Tests that open <code>/tmp</code> itself, or rename a directory with files in it, rerun on every build. On cambium that is 9 test operations.</td></tr>
+            <tr><td>Stop signals</td><td><span class="pill warn">one package</span></td><td><code>SIGSTOP</code> does not hold a traced child. <code>cambium/steward/app</code> is built and not run for this reason.</td></tr>
+            <tr><td>Interrupted builds</td><td><span class="pill warn">slow, correct</span></td><td>After an interrupt the next build is correct, but work the interrupted build finished is redone. In the worst case everything is rebuilt.</td></tr>
+            <tr><td>Stale outputs</td><td><span class="pill warn">cleanup</span></td><td>Binaries and archives of deleted or renamed packages stay in the target directory.</td></tr>
+            <tr><td>Relocation</td><td><span class="pill warn">CI caches</span></td><td>State copied to another path is accepted as up to date, because observed inputs are absolute paths of the old location.</td></tr>
+            <tr><td>First failure stops</td><td><span class="pill warn">usability</span></td><td>The first failing test ends the build and hides the rest.</td></tr>
+            <tr><td>Flaky under load</td><td><span class="pill warn">seen once</span></td><td>Tests run beside compiles and under ptrace. One timing-sensitive cambium test failed once and passed on rerun.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The concerns in the earlier sections still stand for cgo, restore, package naming, shared third-party modules and Windows. Details, the full list of core fixes and the measured gaps are in <code>docs/design.md</code> in the <code>soup-go</code> folder.</p>
     </section>
 
     <footer>Sources: the <code>soup</code>, <code>soup-cpp</code> and <code>soup-csharp</code> repositories as checked out locally, and the Go 1.27.5 distribution.</footer>
