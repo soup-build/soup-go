@@ -46,10 +46,11 @@ class GoLoaderUnitTests {
 		var config = this.Config()
 		Assert.ListEqual(
 			[
+				"-u", "HOME", "-u", "XDG_CONFIG_HOME",
 				"GOENV=off",
 				"GOCACHE=/(TARGET_x)/gocache-list",
 				"GOMODCACHE=/mod/",
-				"GOFLAGS=-mod=readonly",
+				"GOFLAGS=-mod=readonly -buildvcs=false",
 				"GOPROXY=off",
 				"GOTOOLCHAIN=local",
 				"GOWORK=off",
@@ -76,8 +77,8 @@ class GoLoaderUnitTests {
 		var arguments = GoLoader.Arguments(config, "0:0")
 		Assert.ListEqual(
 			["/go/bin/go", "list", "-deps", "-test", "-tags", "integration,netgo", "-f"],
-			arguments[11..17])
-		Assert.ListEqual(["--", "./cmd/...", "./internal/..."], arguments[19..-1])
+			arguments[15..21])
+		Assert.ListEqual(["--", "./cmd/...", "./internal/..."], arguments[23..-1])
 	}
 
 	Template() {

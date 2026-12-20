@@ -2,6 +2,7 @@
 // Copyright (c) Soup. All rights reserved.
 // </copyright>
 
+import "../../extension/planner/go-operation" for GoOperation
 import "../../extension/planner/go-planner" for GoPlanner
 import "../../test/assert" for Assert
 
@@ -44,6 +45,8 @@ class GoPlannerUnitTests {
 		this.Validate()
 		System.print("GoPlannerUnitTests.Deterministic")
 		this.Deterministic()
+		System.print("GoPlannerUnitTests.Launcher")
+		this.Launcher()
 	}
 
 	Config() {
@@ -51,7 +54,6 @@ class GoPlannerUnitTests {
 			"TargetDirectory": "/out/",
 			"PackageDirectory": "/src/",
 			"GoRoot": "/go/",
-			"GoExecutable": "/go/bin/go",
 			"ToolDirectory": "/go/pkg/tool/linux_amd64/",
 			"GoVersion": "1.27.5",
 			"ModCache": "/mod/",
@@ -106,9 +108,32 @@ class GoPlannerUnitTests {
 		return package
 	}
 
+	/// Find an operation by title.
+	/// Go tools are started through "/usr/bin/env -u HOME -u XDG_CONFIG_HOME". To keep the
+	/// expectations readable the launcher is checked here and removed: the operation returned
+	/// has the tool as its executable (or env, when variables are set) and the remaining
+	/// arguments.
 	Find(plan, title) {
 		for (operation in plan["Operations"]) {
-			if (operation.Title == title) return operation
+			if (operation.Title == title) {
+				var arguments = operation.Arguments
+				if (operation.Executable != "/usr/bin/env" || arguments[0] != "-u") return operation
+				Assert.ListEqual(["-u", "HOME", "-u", "XDG_CONFIG_HOME"], arguments[0..3])
+				var executable = "/usr/bin/env"
+				var rest = arguments[4..-1]
+				if (rest[0].startsWith("/")) {
+					executable = rest[0]
+					rest = rest[1..-1]
+				}
+
+				return GoOperation.new(
+					operation.Title,
+					executable,
+					rest,
+					operation.WorkingDirectory,
+					operation.DeclaredInput,
+					operation.DeclaredOutput)
+			}
 		}
 
 		Fiber.abort("No operation titled: %(title)")
@@ -170,7 +195,6 @@ class GoPlannerUnitTests {
 		Assert.MapEqual({}, plan["Executables"])
 		Assert.MapEqual({}, plan["TestExecutables"])
 		Assert.MapEqual({ "fmt": "/out/obj/fmt.a" }, plan["StandardArchives"])
-		Assert.False(this.Has(plan, "Build pack tool"))
 	}
 
 	Debug_OnlyMainModule() {
@@ -344,45 +368,31 @@ class GoPlannerUnitTests {
 		Assert.Equal("/bin/sh", pack.Executable)
 		Assert.ListEqual(
 			[
-				"-c", "cp \"$1\" \"$2\" && shift && exec \"$0\" r \"$@\"",
-				"/out/tools/pack",
-				"/out/obj/m,fastsum.asm/compile.a",
+				"-c", GoPlanner.PackScript, "sh",
 				"/out/obj/m,fastsum.a",
+				"/out/obj/m,fastsum.asm/compile.a",
 				"/out/obj/m,fastsum.asm/sum_amd64.o",
 				"/out/obj/m,fastsum.asm/other.o",
 			],
 			pack.Arguments)
 		Assert.ListEqual(
 			[
-				"/out/tools/pack",
 				"/out/obj/m,fastsum.asm/compile.a",
 				"/out/obj/m,fastsum.asm/sum_amd64.o",
 				"/out/obj/m,fastsum.asm/other.o",
 			],
 			pack.DeclaredInput)
 		Assert.ListEqual(["/out/obj/m,fastsum.a"], pack.DeclaredOutput)
+		Assert.Equal(
+			"set -e; out=$1; shift; cat \"$1\" > \"$out\"; shift; for f in \"$@\"; do s=$(wc -c < \"$f\"); " +
+			"printf '\%-16.16s\%-12d\%-6d\%-6d\%-8o\%-10d`\\n' \"${f##*/}\" 0 0 0 420 \"$s\" >> \"$out\"; " +
+			"cat \"$f\" >> \"$out\"; [ $((s \% 2)) -eq 0 ] || printf '\\000' >> \"$out\"; done",
+			GoPlanner.PackScript)
 
 		// Standard library assembly gets -std
 		var standard = this.Find(plan, "Assemble internal/cpu cpu.s").Arguments
 		Assert.ListEqual(["-D", "GOARCH_amd64", "-std", "-D", "GOAMD64_v1"], standard[10..14])
 		Assert.Equal("internal/cpu", standard[1])
-
-		var tool = this.Find(plan, "Build pack tool")
-		Assert.Equal("/usr/bin/env", tool.Executable)
-		Assert.ListEqual(
-			[
-				"GOENV=off",
-				"GOCACHE=/out/gocache-tools",
-				"GOMODCACHE=/mod/",
-				"GOFLAGS=-mod=readonly",
-				"GOPROXY=off",
-				"GOTOOLCHAIN=local",
-				"GOWORK=off",
-				"CGO_ENABLED=0",
-				"/go/bin/go", "build", "-o", "/out/tools/pack", "cmd/pack",
-			],
-			tool.Arguments)
-		Assert.ListEqual(["/out/tools/pack"], tool.DeclaredOutput)
 	}
 
 	Syso() {
@@ -396,7 +406,7 @@ class GoPlannerUnitTests {
 		Assert.False(compile.Arguments.contains("-complete"))
 		Assert.False(compile.Arguments.contains("-symabis"))
 		Assert.ListEqual(
-			["/out/tools/pack", "/out/obj/m,blob.compile.a", "/out/obj/m,blob.a", "/src/blob/blob_linux_amd64.syso"],
+			["sh", "/out/obj/m,blob.a", "/out/obj/m,blob.compile.a", "/src/blob/blob_linux_amd64.syso"],
 			this.Find(plan, "Pack m/blob").Arguments[2..-1])
 		Assert.False(this.Has(plan, "Symabis m/blob"))
 	}
@@ -805,7 +815,7 @@ class GoPlannerUnitTests {
 		var plan = GoPlanner.new(config).Plan(packages)
 
 		var directories = plan["Operations"][0]
-		Assert.Equal("MakeDir [9 directories]", directories.Title)
+		Assert.Equal("MakeDir [8 directories]", directories.Title)
 		Assert.Equal("/usr/bin/env", directories.Executable)
 		Assert.ListEqual(
 			[
@@ -818,12 +828,11 @@ class GoPlannerUnitTests {
 				"/out/test-tmp/m,textutil.test/",
 				"/out/test/",
 				"/out/testmain/",
-				"/out/tools/",
 			],
 			directories.Arguments)
 		// Only the directories directly below the target are declared
 		Assert.ListEqual(
-			["/out/bin/", "/out/obj/", "/out/test-tmp/", "/out/test/", "/out/testmain/", "/out/tools/"],
+			["/out/bin/", "/out/obj/", "/out/test-tmp/", "/out/test/", "/out/testmain/"],
 			directories.DeclaredOutput)
 	}
 
@@ -869,5 +878,44 @@ class GoPlannerUnitTests {
 				outputs[output] = true
 			}
 		}
+	}
+
+	Launcher() {
+		var packages = {
+			"m/cmd/a": this.Package("/src/cmd/a", "main", { "Deps": ["runtime"] }),
+			"runtime": this.Standard("runtime", { "SFiles": ["asm.s"] }),
+		}
+		var plan = GoPlanner.new(this.Config()).Plan(packages)
+
+		// Every Go tool runs without HOME, or its telemetry probe makes Soup rerun it forever
+		var count = 0
+		for (operation in plan["Operations"]) {
+			var title = operation.Title
+			if (title.startsWith("Compile ") || title.startsWith("Symabis ") ||
+				title.startsWith("Assemble ") || title.startsWith("Link ")) {
+				Assert.Equal("/usr/bin/env", operation.Executable)
+				Assert.ListEqual(["-u", "HOME", "-u", "XDG_CONFIG_HOME"], operation.Arguments[0..3])
+				count = count + 1
+			}
+		}
+
+		Assert.Equal(5, count)
+
+		// What remains is the command as cmd/go prints it
+		Assert.Equal(
+			"/go/pkg/tool/linux_amd64/compile -o /out/obj/m,cmd,a.a -trimpath /out/obj/=> -p main -lang=go1.25 " +
+			"-complete -goversion go1.27.5 -c=4 -nolocalimports -importcfg /out/obj/m,cmd,a.importcfg -pack ./main.go",
+			GoPlanner.ToolCommandLine(this.RawFind(plan, "Compile m/cmd/a")))
+		Assert.Equal(
+			"/go/pkg/tool/linux_amd64/link -o /out/bin/a -importcfg /out/obj/m,cmd,a.link.importcfg -buildmode=exe /out/obj/m,cmd,a.a",
+			GoPlanner.ToolCommandLine(this.RawFind(plan, "Link m/cmd/a")))
+	}
+
+	RawFind(plan, title) {
+		for (operation in plan["Operations"]) {
+			if (operation.Title == title) return operation
+		}
+
+		Fiber.abort("No operation titled: %(title)")
 	}
 }

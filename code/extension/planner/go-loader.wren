@@ -70,22 +70,35 @@ class GoLoader {
 	}
 
 	/// <summary>
-	/// The environment every Go command runs with, as "NAME=value" arguments for /usr/bin/env.
+	/// The environment every Go command runs with, as arguments for /usr/bin/env.
 	/// Nothing is read from the user's Go configuration and nothing is fetched.
 	///   cache  the GOCACHE directory
+	///
+	/// HOME is removed, see WithoutHome. -buildvcs=false stops the go command from looking for
+	/// version control directories above the package, which Soup would record as files that
+	/// are missing and therefore always out of date.
 	/// </summary>
 	static Environment(config, cache) {
-		return [
+		return GoLoader.WithoutHome + [
 			"GOENV=off",
 			"GOCACHE=%(cache)",
 			"GOMODCACHE=%(config["ModCache"])",
-			"GOFLAGS=-mod=readonly",
+			"GOFLAGS=-mod=readonly -buildvcs=false",
 			"GOPROXY=off",
 			"GOTOOLCHAIN=local",
 			"GOWORK=off",
 			"CGO_ENABLED=0",
 		]
 	}
+
+	/// <summary>
+	/// The /usr/bin/env arguments that start a Go tool without HOME.
+	/// Every Go tool opens its telemetry counters below the user configuration directory,
+	/// $HOME/.config. Soup runs operations with HOME=/, the directory cannot be created, and
+	/// Soup then finds a file the operation asked for missing on every later build and runs the
+	/// operation again. Without HOME (and XDG_CONFIG_HOME) the tools skip telemetry altogether.
+	/// </summary>
+	static WithoutHome { ["-u", "HOME", "-u", "XDG_CONFIG_HOME"] }
 
 	/// <summary>
 	/// The arguments of the loader operation, to be run by /usr/bin/env in the package directory.

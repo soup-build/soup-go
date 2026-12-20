@@ -132,10 +132,11 @@ class BuildTaskUnitTests {
 		Assert.Equal("/(PACKAGE_hello)/", loader.workingDirectory)
 		Assert.ListEqual(
 			[
+				"-u", "HOME", "-u", "XDG_CONFIG_HOME",
 				"GOENV=off",
 				"GOCACHE=/(TARGET_hello)/gocache-list",
 				"GOMODCACHE=/mod/",
-				"GOFLAGS=-mod=readonly",
+				"GOFLAGS=-mod=readonly -buildvcs=false",
 				"GOPROXY=off",
 				"GOTOOLCHAIN=local",
 				"GOWORK=off",
@@ -166,9 +167,9 @@ class BuildTaskUnitTests {
 		var after = SoupTest.preprocessorOperations[0].arguments
 
 		// A new file changes the loader command, and with it only the fingerprint
-		Assert.False(before[10] == after[10])
-		before[10] = ""
-		after[10] = ""
+		Assert.False(before[14] == after[14])
+		before[14] = ""
+		after[14] = ""
 		Assert.ListEqual(before, after)
 	}
 

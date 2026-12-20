@@ -15,7 +15,6 @@ import "./go-operation" for GoOperation
 /// Configuration (all directories end in "/"):
 ///   TargetDirectory   where everything is written
 ///   GoRoot            the Go installation
-///   GoExecutable      the go command
 ///   ToolDirectory     compile, asm and link for the host
 ///   GoVersion         "1.27.5"
 ///   ModCache          the module cache
@@ -40,7 +39,6 @@ class GoPlanner {
 		_testDirectory = _target + "test/"
 		_testTempDirectory = _target + "test-tmp/"
 		_testMainDirectory = _target + "testmain/"
-		_toolsDirectory = _target + "tools/"
 		_goRoot = config["GoRoot"]
 		_compile = config["ToolDirectory"] + "compile"
 		_asm = config["ToolDirectory"] + "asm"
@@ -48,9 +46,38 @@ class GoPlanner {
 		_external = config["ExternalArchives"]
 		_architectureDefines = GoPlanner.ArchitectureDefines(config["GOARCH"])
 		_languageVersion = GoPlanner.LanguageVersion(config["GoVersion"])
+		_toolPrefix = GoLoader.WithoutHome
 	}
 
+	/// <summary>
+	/// The launcher of every operation that needs its environment changed. Soup cannot set
+	/// environment variables on an operation yet.
+	/// </summary>
 	static Environment { "/usr/bin/env" }
+
+	/// <summary>
+	/// The command of an operation as cmd/go would print it: without the launcher and what
+	/// the launcher consumes. For comparing a plan with `go build -n`.
+	/// </summary>
+	static ToolCommandLine(operation) {
+		var arguments = operation.Arguments
+		var index = 0
+		if (operation.Executable == GoPlanner.Environment) {
+			while (index < arguments.count) {
+				if (arguments[index] == "-u") {
+					index = index + 2
+				} else if (!arguments[index].startsWith("/") && arguments[index].contains("=")) {
+					index = index + 1
+				} else {
+					break
+				}
+			}
+
+			return arguments[index..-1].join(" ")
+		}
+
+		return ([operation.Executable] + arguments).join(" ")
+	}
 
 	/// <summary>
 	/// Standard library packages whose Go files declare functions implemented elsewhere without
@@ -128,7 +155,6 @@ class GoPlanner {
 		_executables = {}
 		_testExecutables = {}
 		_standardArchives = {}
-		_needsPack = false
 		_needsSymabisInclude = false
 		_hasTestRuns = false
 		_archive = Fn.new {|key| this.Archive(key) }
@@ -165,11 +191,6 @@ class GoPlanner {
 		if (_needsSymabisInclude) {
 			_directories.add(this.SymabisIncludeDirectory_)
 			setup.add(GoOperation.WriteFile(_target, this.SymabisIncludeDirectory_ + "go_asm.h", ""))
-		}
-
-		if (_needsPack) {
-			_directories.add(_toolsDirectory)
-			setup.add(this.PackToolOperation_())
 		}
 
 		setup.insert(0, this.DirectoriesOperation_(GoNaming.Sort(_directories)))
@@ -254,7 +275,27 @@ class GoPlanner {
 
 	SymabisIncludeDirectory_ { _objectDirectory + "symabis-include/" }
 	TestMainDirectory_ { _testMainDirectory }
-	PackTool_ { _toolsDirectory + "pack" }
+
+	/// <summary>
+	/// The shell script of the pack step: "$1" becomes a copy of the archive "$2" with every
+	/// further argument appended as an archive entry. This is the only copy of the script.
+	///
+	/// The Go distribution ships no prebuilt pack tool, and building one with `go build` is an
+	/// operation Soup can never consider up to date (its work directory is gone afterwards).
+	/// The step is simple enough to do without: an entry is a 60 byte header - name (16),
+	/// modification time (12), owner (6), group (6), mode (8, octal), size (10), "`\n" - then
+	/// the bytes, padded with a zero byte to an even length. Time, owner and group are 0 as
+	/// `go tool pack r` writes them; the mode is always 644 where pack copies the mode of the
+	/// file. Names are cut to 16 bytes like pack does (pack cuts at a character boundary,
+	/// which only differs for non-ASCII names).
+	/// </summary>
+	static PackScript {
+		return "set -e; out=$1; shift; cat \"$1\" > \"$out\"; shift; " +
+			"for f in \"$@\"; do s=$(wc -c < \"$f\"); " +
+			"printf '\%-16.16s\%-12d\%-6d\%-6d\%-8o\%-10d`\\n' \"${f##*/}\" 0 0 0 420 \"$s\" >> \"$out\"; " +
+			"cat \"$f\" >> \"$out\"; " +
+			"[ $((s \% 2)) -eq 0 ] || printf '\\000' >> \"$out\"; done"
+	}
 
 	/// <summary>
 	/// importcfg, embedcfg, compile and, with assembly or object files, symabis, asm and pack.
@@ -353,8 +394,8 @@ class GoPlanner {
 
 			_operations.add(GoOperation.new(
 				"Symabis %(key)",
-				_asm,
-				assemblerArguments + ["-I", this.SymabisIncludeDirectory_] + assemblerDefines +
+				GoPlanner.Environment,
+				_toolPrefix + [_asm] + assemblerArguments + ["-I", this.SymabisIncludeDirectory_] + assemblerDefines +
 					["-gensymabis", "-o", symabis] + symabisSources,
 				directory,
 				symabisInputs,
@@ -419,8 +460,8 @@ class GoPlanner {
 
 		_operations.add(GoOperation.new(
 			"Compile %(key)",
-			_compile,
-			arguments + sources,
+			GoPlanner.Environment,
+			_toolPrefix + [_compile] + arguments + sources,
 			directory,
 			inputs,
 			outputs))
@@ -428,14 +469,14 @@ class GoPlanner {
 		if (!needsPack) return
 
 		// asm, one operation per file
-		var packInputs = [this.PackTool_, compileOutput]
+		var packInputs = [compileOutput]
 		var packObjects = []
 		for (file in assemblyFiles) {
 			var object = assemblyDirectory + file[0..-3] + ".o"
 			_operations.add(GoOperation.new(
 				"Assemble %(key) %(file)",
-				_asm,
-				assemblerArguments + ["-o", object, "./" + file],
+				GoPlanner.Environment,
+				_toolPrefix + [_asm] + assemblerArguments + ["-o", object, "./" + file],
 				directory,
 				[directory + file, assemblyHeader],
 				[object]))
@@ -450,12 +491,10 @@ class GoPlanner {
 
 		// pack: the archive must be the output of exactly one operation, so the compiled
 		// archive is copied and the objects are appended to the copy.
-		_needsPack = true
 		_operations.add(GoOperation.new(
 			"Pack %(key)",
 			"/bin/sh",
-			["-c", "cp \"$1\" \"$2\" && shift && exec \"$0\" r \"$@\"", this.PackTool_, compileOutput, archive] +
-				packObjects,
+			["-c", GoPlanner.PackScript, "sh", archive, compileOutput] + packObjects,
 			directory,
 			packInputs,
 			[archive]))
@@ -509,7 +548,7 @@ class GoPlanner {
 		}
 
 		// The linker records GOROOT in the binary; cmd/go passes it through the environment.
-		var arguments = [
+		var arguments = _toolPrefix + [
 			"GOROOT=" + GoPlanner.TrimSeparator_(_goRoot),
 			_link,
 			"-o", output,
@@ -611,27 +650,6 @@ class GoPlanner {
 			_target,
 			[],
 			declared)
-	}
-
-	/// <summary>
-	/// The Go distribution has no prebuilt pack tool. Build it for the host from GOROOT, with a
-	/// cache of its own so the loader never sees its cache change.
-	/// </summary>
-	PackToolOperation_() {
-		var arguments = GoLoader.Environment(_config, _target + "gocache-tools")
-		arguments.add(_config["GoExecutable"])
-		arguments.add("build")
-		arguments.add("-o")
-		arguments.add(this.PackTool_)
-		arguments.add("cmd/pack")
-
-		return GoOperation.new(
-			"Build pack tool",
-			GoPlanner.Environment,
-			arguments,
-			_goRoot + "src/cmd/pack/",
-			[],
-			[this.PackTool_])
 	}
 
 	static TrimSeparator_(directory) {
