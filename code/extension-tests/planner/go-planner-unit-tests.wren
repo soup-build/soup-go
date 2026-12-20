@@ -1,0 +1,873 @@
+// <copyright file="go-planner-unit-tests.wren" company="Soup">
+// Copyright (c) Soup. All rights reserved.
+// </copyright>
+
+import "../../extension/planner/go-planner" for GoPlanner
+import "../../test/assert" for Assert
+
+class GoPlannerUnitTests {
+	construct new() {
+	}
+
+	RunTests() {
+		System.print("GoPlannerUnitTests.LanguageVersion")
+		this.LanguageVersion()
+		System.print("GoPlannerUnitTests.Plain_Library")
+		this.Plain_Library()
+		System.print("GoPlannerUnitTests.Debug_OnlyMainModule")
+		this.Debug_OnlyMainModule()
+		System.print("GoPlannerUnitTests.Standard_Library")
+		this.Standard_Library()
+		System.print("GoPlannerUnitTests.Assembly")
+		this.Assembly()
+		System.print("GoPlannerUnitTests.Syso")
+		this.Syso()
+		System.print("GoPlannerUnitTests.Embed")
+		this.Embed()
+		System.print("GoPlannerUnitTests.Main_Link")
+		this.Main_Link()
+		System.print("GoPlannerUnitTests.Test_Variants")
+		this.Test_Variants()
+		System.print("GoPlannerUnitTests.Test_MainPackageVariantIsLibrary")
+		this.Test_MainPackageVariantIsLibrary()
+		System.print("GoPlannerUnitTests.Test_Run")
+		this.Test_Run()
+		System.print("GoPlannerUnitTests.Test_SkipRun")
+		this.Test_SkipRun()
+		System.print("GoPlannerUnitTests.ExecutableNames")
+		this.ExecutableNames()
+		System.print("GoPlannerUnitTests.ExternalArchives")
+		this.ExternalArchives()
+		System.print("GoPlannerUnitTests.Directories")
+		this.Directories()
+		System.print("GoPlannerUnitTests.Validate")
+		this.Validate()
+		System.print("GoPlannerUnitTests.Deterministic")
+		this.Deterministic()
+	}
+
+	Config() {
+		return {
+			"TargetDirectory": "/out/",
+			"PackageDirectory": "/src/",
+			"GoRoot": "/go/",
+			"GoExecutable": "/go/bin/go",
+			"ToolDirectory": "/go/pkg/tool/linux_amd64/",
+			"GoVersion": "1.27.5",
+			"ModCache": "/mod/",
+			"GOOS": "linux",
+			"GOARCH": "amd64",
+			"Flavor": "Release",
+			"CompilerFlags": [],
+			"LinkerFlags": [],
+			"ExecutableNames": {},
+			"TestsRun": false,
+			"TestsSkipRun": [],
+			"TestsArguments": [],
+			"TestsTimeout": "10m",
+			"TestsEnvironment": {},
+			"ExternalArchives": {},
+		}
+	}
+
+	Package(directory, name, overrides) {
+		var package = {
+			"Dir": directory,
+			"Name": name,
+			"Standard": false,
+			"MainModule": true,
+			"GoVersion": "1.25",
+			"ForTest": "",
+			"GoFiles": ["%(name).go"],
+			"SFiles": [],
+			"SysoFiles": [],
+			"CgoFiles": [],
+			"EmbedPatterns": [],
+			"TestEmbedPatterns": [],
+			"XTestEmbedPatterns": [],
+			"EmbedFiles": [],
+			"Imports": [],
+			"ImportMap": {},
+			"Deps": [],
+			"DefaultGODEBUG": "",
+			"Error": "",
+		}
+		for (entry in overrides) package[entry.key] = entry.value
+		return package
+	}
+
+	Standard(name, overrides) {
+		var package = this.Package("/go/src/%(name)", name.split("/")[-1], {
+			"Standard": true,
+			"MainModule": false,
+			"GoVersion": "",
+		})
+		for (entry in overrides) package[entry.key] = entry.value
+		return package
+	}
+
+	Find(plan, title) {
+		for (operation in plan["Operations"]) {
+			if (operation.Title == title) return operation
+		}
+
+		Fiber.abort("No operation titled: %(title)")
+	}
+
+	Has(plan, title) {
+		for (operation in plan["Operations"]) {
+			if (operation.Title == title) return true
+		}
+
+		return false
+	}
+
+	LanguageVersion() {
+		Assert.Equal("1.25", GoPlanner.LanguageVersion("1.25"))
+		Assert.Equal("1.25", GoPlanner.LanguageVersion("1.25.7"))
+		Assert.Equal("1.27", GoPlanner.LanguageVersion("1.27rc1"))
+		// A module without a go directive
+		Assert.Equal("1.16", GoPlanner.LanguageVersion(""))
+	}
+
+	Plain_Library() {
+		var packages = {
+			"m/lib": this.Package("/src/lib", "lib", { "GoFiles": ["a.go", "b.go"], "Imports": ["fmt", "unsafe"] }),
+			"fmt": this.Standard("fmt", {}),
+		}
+		var plan = GoPlanner.new(this.Config()).Plan(packages)
+
+		var write = this.Find(plan, "WriteFile [/out/obj/m,lib.importcfg]")
+		Assert.Equal("./writefile.exe", write.Executable)
+		Assert.ListEqual(
+			["/out/obj/m,lib.importcfg", "# import config\npackagefile fmt=/out/obj/fmt.a\n"],
+			write.Arguments)
+		Assert.ListEqual(["/out/obj/m,lib.importcfg"], write.DeclaredOutput)
+
+		var compile = this.Find(plan, "Compile m/lib")
+		Assert.Equal("/go/pkg/tool/linux_amd64/compile", compile.Executable)
+		Assert.Equal("/src/lib/", compile.WorkingDirectory)
+		Assert.ListEqual(
+			[
+				"-o", "/out/obj/m,lib.a",
+				"-trimpath", "/out/obj/=>",
+				"-p", "m/lib",
+				"-lang=go1.25",
+				"-complete",
+				"-goversion", "go1.27.5",
+				"-c=4",
+				"-nolocalimports",
+				"-importcfg", "/out/obj/m,lib.importcfg",
+				"-pack",
+				"./a.go", "./b.go",
+			],
+			compile.Arguments)
+		Assert.ListEqual(
+			["/src/lib/a.go", "/src/lib/b.go", "/out/obj/m,lib.importcfg", "/out/obj/fmt.a"],
+			compile.DeclaredInput)
+		Assert.ListEqual(["/out/obj/m,lib.a"], compile.DeclaredOutput)
+
+		Assert.MapEqual({}, plan["Executables"])
+		Assert.MapEqual({}, plan["TestExecutables"])
+		Assert.MapEqual({ "fmt": "/out/obj/fmt.a" }, plan["StandardArchives"])
+		Assert.False(this.Has(plan, "Build pack tool"))
+	}
+
+	Debug_OnlyMainModule() {
+		var config = this.Config()
+		config["Flavor"] = "Debug"
+		config["CompilerFlags"] = ["-m"]
+		var packages = {
+			"m/lib": this.Package("/src/lib", "lib", { "Imports": ["dep/x"] }),
+			"dep/x": this.Package("/mod/dep@v1.0.0/x", "x", { "MainModule": false, "GoVersion": "" }),
+			"fmt": this.Standard("fmt", {}),
+		}
+		var plan = GoPlanner.new(config).Plan(packages)
+
+		var mine = this.Find(plan, "Compile m/lib").Arguments
+		Assert.ListEqual(["-c=4", "-N", "-l", "-m", "-nolocalimports"], mine[10..14])
+
+		// Third party and standard library packages are compiled as `go build` would
+		var theirs = this.Find(plan, "Compile dep/x").Arguments
+		Assert.False(theirs.contains("-N"))
+		Assert.False(theirs.contains("-m"))
+		Assert.True(theirs.contains("-lang=go1.16"))
+		var standard = this.Find(plan, "Compile fmt").Arguments
+		Assert.False(standard.contains("-N"))
+		Assert.False(standard.contains("-m"))
+	}
+
+	Standard_Library() {
+		var packages = {
+			"fmt": this.Standard("fmt", { "GoFiles": ["print.go"], "Imports": ["os"] }),
+			// One of the packages cmd/go compiles without -complete
+			"os": this.Standard("os", { "GoFiles": ["file.go"] }),
+			"net": this.Standard("net", {
+				"GoFiles": ["net.go"],
+				"Imports": ["vendor/golang.org/x/net/dns/dnsmessage"],
+				"ImportMap": { "golang.org/x/net/dns/dnsmessage": "vendor/golang.org/x/net/dns/dnsmessage" },
+			}),
+			"vendor/golang.org/x/net/dns/dnsmessage": this.Standard("vendor/golang.org/x/net/dns/dnsmessage", {
+				"GoFiles": ["message.go"],
+			}),
+			"unsafe": this.Standard("unsafe", { "GoFiles": ["unsafe.go"] }),
+		}
+		var plan = GoPlanner.new(this.Config()).Plan(packages)
+
+		Assert.ListEqual(
+			[
+				"-o", "/out/obj/fmt.a",
+				"-trimpath", "/out/obj/=>",
+				"-p", "fmt",
+				"-lang=go1.27",
+				"-std",
+				"-complete",
+				"-goversion", "go1.27.5",
+				"-c=4",
+				"-nolocalimports",
+				"-importcfg", "/out/obj/fmt.importcfg",
+				"-pack",
+				"./print.go",
+			],
+			this.Find(plan, "Compile fmt").Arguments)
+		Assert.Equal("/go/src/fmt/", this.Find(plan, "Compile fmt").WorkingDirectory)
+
+		var os = this.Find(plan, "Compile os").Arguments
+		Assert.True(os.contains("-std"))
+		Assert.False(os.contains("-complete"))
+
+		Assert.ListEqual(
+			[
+				"/out/obj/net.importcfg",
+				"# import config\n" +
+				"importmap golang.org/x/net/dns/dnsmessage=vendor/golang.org/x/net/dns/dnsmessage\n" +
+				"packagefile vendor/golang.org/x/net/dns/dnsmessage=/out/obj/vendor,golang.org,x,net,dns,dnsmessage.a\n",
+			],
+			this.Find(plan, "WriteFile [/out/obj/net.importcfg]").Arguments)
+		Assert.ListEqual(
+			["/go/src/net/net.go", "/out/obj/net.importcfg", "/out/obj/vendor,golang.org,x,net,dns,dnsmessage.a"],
+			this.Find(plan, "Compile net").DeclaredInput)
+
+		// unsafe has no archive
+		Assert.False(this.Has(plan, "Compile unsafe"))
+		Assert.MapEqual(
+			{
+				"fmt": "/out/obj/fmt.a",
+				"os": "/out/obj/os.a",
+				"net": "/out/obj/net.a",
+				"vendor/golang.org/x/net/dns/dnsmessage": "/out/obj/vendor,golang.org,x,net,dns,dnsmessage.a",
+			},
+			plan["StandardArchives"])
+	}
+
+	Assembly() {
+		var packages = {
+			"m/fastsum": this.Package("/src/fastsum", "fastsum", {
+				"GoFiles": ["sum_amd64.go"],
+				"SFiles": ["sum_amd64.s", "other.s"],
+			}),
+			"internal/cpu": this.Standard("internal/cpu", { "GoFiles": ["cpu.go"], "SFiles": ["cpu.s"] }),
+		}
+		var plan = GoPlanner.new(this.Config()).Plan(packages)
+
+		// The empty header the symabis pass includes instead of the real one
+		var header = this.Find(plan, "WriteFile [/out/obj/symabis-include/go_asm.h]")
+		Assert.ListEqual(["/out/obj/symabis-include/go_asm.h", ""], header.Arguments)
+
+		var symabis = this.Find(plan, "Symabis m/fastsum")
+		Assert.Equal("/go/pkg/tool/linux_amd64/asm", symabis.Executable)
+		Assert.Equal("/src/fastsum/", symabis.WorkingDirectory)
+		Assert.ListEqual(
+			[
+				"-p", "m/fastsum",
+				"-trimpath", "/out/obj/=>",
+				"-I", "/out/obj/symabis-include/",
+				"-I", "/go/pkg/include",
+				"-D", "GOOS_linux",
+				"-D", "GOARCH_amd64",
+				"-D", "GOAMD64_v1",
+				"-gensymabis",
+				"-o", "/out/obj/m,fastsum.symabis",
+				"./sum_amd64.s", "./other.s",
+			],
+			symabis.Arguments)
+		Assert.ListEqual(
+			["/out/obj/symabis-include/go_asm.h", "/src/fastsum/sum_amd64.s", "/src/fastsum/other.s"],
+			symabis.DeclaredInput)
+		Assert.ListEqual(["/out/obj/m,fastsum.symabis"], symabis.DeclaredOutput)
+
+		var compile = this.Find(plan, "Compile m/fastsum")
+		Assert.ListEqual(
+			[
+				"-o", "/out/obj/m,fastsum.asm/compile.a",
+				"-trimpath", "/out/obj/=>",
+				"-p", "m/fastsum",
+				"-lang=go1.25",
+				"-goversion", "go1.27.5",
+				"-symabis", "/out/obj/m,fastsum.symabis",
+				"-c=4",
+				"-nolocalimports",
+				"-importcfg", "/out/obj/m,fastsum.importcfg",
+				"-pack",
+				"-asmhdr", "/out/obj/m,fastsum.asm/go_asm.h",
+				"./sum_amd64.go",
+			],
+			compile.Arguments)
+		Assert.ListEqual(
+			["/src/fastsum/sum_amd64.go", "/out/obj/m,fastsum.importcfg", "/out/obj/m,fastsum.symabis"],
+			compile.DeclaredInput)
+		Assert.ListEqual(
+			["/out/obj/m,fastsum.asm/compile.a", "/out/obj/m,fastsum.asm/go_asm.h"],
+			compile.DeclaredOutput)
+
+		var assemble = this.Find(plan, "Assemble m/fastsum sum_amd64.s")
+		Assert.ListEqual(
+			[
+				"-p", "m/fastsum",
+				"-trimpath", "/out/obj/=>",
+				"-I", "/out/obj/m,fastsum.asm/",
+				"-I", "/go/pkg/include",
+				"-D", "GOOS_linux",
+				"-D", "GOARCH_amd64",
+				"-D", "GOAMD64_v1",
+				"-o", "/out/obj/m,fastsum.asm/sum_amd64.o",
+				"./sum_amd64.s",
+			],
+			assemble.Arguments)
+		Assert.ListEqual(
+			["/src/fastsum/sum_amd64.s", "/out/obj/m,fastsum.asm/go_asm.h"],
+			assemble.DeclaredInput)
+		Assert.ListEqual(["/out/obj/m,fastsum.asm/sum_amd64.o"], assemble.DeclaredOutput)
+
+		// The final archive is the output of the pack operation only
+		var pack = this.Find(plan, "Pack m/fastsum")
+		Assert.Equal("/bin/sh", pack.Executable)
+		Assert.ListEqual(
+			[
+				"-c", "cp \"$1\" \"$2\" && shift && exec \"$0\" r \"$@\"",
+				"/out/tools/pack",
+				"/out/obj/m,fastsum.asm/compile.a",
+				"/out/obj/m,fastsum.a",
+				"/out/obj/m,fastsum.asm/sum_amd64.o",
+				"/out/obj/m,fastsum.asm/other.o",
+			],
+			pack.Arguments)
+		Assert.ListEqual(
+			[
+				"/out/tools/pack",
+				"/out/obj/m,fastsum.asm/compile.a",
+				"/out/obj/m,fastsum.asm/sum_amd64.o",
+				"/out/obj/m,fastsum.asm/other.o",
+			],
+			pack.DeclaredInput)
+		Assert.ListEqual(["/out/obj/m,fastsum.a"], pack.DeclaredOutput)
+
+		// Standard library assembly gets -std
+		var standard = this.Find(plan, "Assemble internal/cpu cpu.s").Arguments
+		Assert.ListEqual(["-D", "GOARCH_amd64", "-std", "-D", "GOAMD64_v1"], standard[10..14])
+		Assert.Equal("internal/cpu", standard[1])
+
+		var tool = this.Find(plan, "Build pack tool")
+		Assert.Equal("/usr/bin/env", tool.Executable)
+		Assert.ListEqual(
+			[
+				"GOENV=off",
+				"GOCACHE=/out/gocache-tools",
+				"GOMODCACHE=/mod/",
+				"GOFLAGS=-mod=readonly",
+				"GOPROXY=off",
+				"GOTOOLCHAIN=local",
+				"GOWORK=off",
+				"CGO_ENABLED=0",
+				"/go/bin/go", "build", "-o", "/out/tools/pack", "cmd/pack",
+			],
+			tool.Arguments)
+		Assert.ListEqual(["/out/tools/pack"], tool.DeclaredOutput)
+	}
+
+	Syso() {
+		var packages = {
+			"m/blob": this.Package("/src/blob", "blob", { "SysoFiles": ["blob_linux_amd64.syso"] }),
+		}
+		var plan = GoPlanner.new(this.Config()).Plan(packages)
+
+		var compile = this.Find(plan, "Compile m/blob")
+		Assert.Equal("/out/obj/m,blob.compile.a", compile.Arguments[1])
+		Assert.False(compile.Arguments.contains("-complete"))
+		Assert.False(compile.Arguments.contains("-symabis"))
+		Assert.ListEqual(
+			["/out/tools/pack", "/out/obj/m,blob.compile.a", "/out/obj/m,blob.a", "/src/blob/blob_linux_amd64.syso"],
+			this.Find(plan, "Pack m/blob").Arguments[2..-1])
+		Assert.False(this.Has(plan, "Symabis m/blob"))
+	}
+
+	Embed() {
+		var packages = {
+			"m/greet": this.Package("/src/greet", "greet", {
+				"EmbedPatterns": ["greeting.txt", "templates"],
+				"EmbedFiles": ["greeting.txt", "templates/a.txt"],
+			}),
+		}
+		var plan = GoPlanner.new(this.Config()).Plan(packages)
+
+		var write = this.Find(plan, "WriteFile [/out/obj/m,greet.embedcfg]")
+		Assert.Equal(
+			"{\n" +
+			"\t\"Patterns\": {\n" +
+			"\t\t\"greeting.txt\": [\"greeting.txt\"],\n" +
+			"\t\t\"templates\": [\"templates/a.txt\"]\n" +
+			"\t},\n" +
+			"\t\"Files\": {\n" +
+			"\t\t\"greeting.txt\": \"/src/greet/greeting.txt\",\n" +
+			"\t\t\"templates/a.txt\": \"/src/greet/templates/a.txt\"\n" +
+			"\t}\n" +
+			"}\n",
+			write.Arguments[1])
+
+		var compile = this.Find(plan, "Compile m/greet")
+		Assert.ListEqual(
+			["-importcfg", "/out/obj/m,greet.importcfg", "-embedcfg", "/out/obj/m,greet.embedcfg", "-pack", "./greet.go"],
+			compile.Arguments[12..-1])
+		Assert.ListEqual(
+			[
+				"/src/greet/greet.go",
+				"/out/obj/m,greet.importcfg",
+				"/out/obj/m,greet.embedcfg",
+				"/src/greet/greeting.txt",
+				"/src/greet/templates/a.txt",
+			],
+			compile.DeclaredInput)
+	}
+
+	Main_Link() {
+		var config = this.Config()
+		config["LinkerFlags"] = ["-s", "-w"]
+		var packages = {
+			"m/cmd/a": this.Package("/src/cmd/a", "main", {
+				"Imports": ["fmt"],
+				"Deps": ["fmt", "runtime", "unsafe"],
+				"DefaultGODEBUG": "a=1,b=0",
+			}),
+			"fmt": this.Standard("fmt", {}),
+			"runtime": this.Standard("runtime", {}),
+		}
+		var plan = GoPlanner.new(config).Plan(packages)
+
+		// A main package is compiled as "main" and also sees the runtime package
+		var compile = this.Find(plan, "Compile m/cmd/a")
+		Assert.ListEqual(["-o", "/out/obj/m,cmd,a.a", "-trimpath", "/out/obj/=>", "-p", "main"], compile.Arguments[0..5])
+		Assert.ListEqual(
+			["/src/cmd/a/main.go", "/out/obj/m,cmd,a.importcfg", "/out/obj/fmt.a", "/out/obj/runtime.a"],
+			compile.DeclaredInput)
+		Assert.Equal(
+			"# import config\npackagefile fmt=/out/obj/fmt.a\npackagefile runtime=/out/obj/runtime.a\n",
+			this.Find(plan, "WriteFile [/out/obj/m,cmd,a.importcfg]").Arguments[1])
+
+		Assert.Equal(
+			"packagefile m/cmd/a=/out/obj/m,cmd,a.a\n" +
+			"packagefile fmt=/out/obj/fmt.a\n" +
+			"packagefile runtime=/out/obj/runtime.a\n",
+			this.Find(plan, "WriteFile [/out/obj/m,cmd,a.link.importcfg]").Arguments[1])
+
+		var link = this.Find(plan, "Link m/cmd/a")
+		Assert.Equal("/usr/bin/env", link.Executable)
+		Assert.ListEqual(
+			[
+				"GOROOT=/go",
+				"/go/pkg/tool/linux_amd64/link",
+				"-o", "/out/bin/a",
+				"-importcfg", "/out/obj/m,cmd,a.link.importcfg",
+				"-X=runtime.godebugDefault=a=1,b=0",
+				"-buildmode=exe",
+				"-s", "-w",
+				"/out/obj/m,cmd,a.a",
+			],
+			link.Arguments)
+		Assert.ListEqual(
+			["/out/obj/m,cmd,a.link.importcfg", "/out/obj/m,cmd,a.a", "/out/obj/fmt.a", "/out/obj/runtime.a"],
+			link.DeclaredInput)
+		Assert.ListEqual(["/out/bin/a"], link.DeclaredOutput)
+
+		Assert.MapEqual({ "m/cmd/a": "/out/bin/a" }, plan["Executables"])
+		// A main package is not a shared archive
+		Assert.MapEqual({ "fmt": "/out/obj/fmt.a", "runtime": "/out/obj/runtime.a" }, plan["StandardArchives"])
+	}
+
+	TestPackages() {
+		return {
+			"m/greet": this.Package("/src/greet", "greet", { "Imports": ["m/textutil"] }),
+			"m/textutil": this.Package("/src/textutil", "textutil", {}),
+			"m/textutil [m/textutil.test]": this.Package("/src/textutil", "textutil", {
+				"ForTest": "m/textutil",
+				"GoFiles": ["textutil.go", "textutil_test.go"],
+				"Imports": ["testing"],
+			}),
+			"m/greet [m/textutil.test]": this.Package("/src/greet", "greet", {
+				"ForTest": "m/textutil",
+				"Imports": ["m/textutil [m/textutil.test]"],
+				"ImportMap": { "m/textutil": "m/textutil [m/textutil.test]" },
+			}),
+			"m/textutil_test [m/textutil.test]": this.Package("/src/textutil", "textutil_test", {
+				"ForTest": "m/textutil",
+				"GoFiles": ["x_test.go"],
+				"Imports": ["m/greet [m/textutil.test]", "m/textutil [m/textutil.test]", "testing"],
+				"ImportMap": {
+					"m/greet": "m/greet [m/textutil.test]",
+					"m/textutil": "m/textutil [m/textutil.test]",
+				},
+			}),
+			"m/textutil.test": this.Package("/src/textutil", "main", {
+				"GoFiles": ["/out/gocache-list/8f/8f85-d"],
+				"Imports": ["m/textutil [m/textutil.test]", "m/textutil_test [m/textutil.test]", "testing"],
+				"ImportMap": {
+					"m/textutil": "m/textutil [m/textutil.test]",
+					"m/textutil_test": "m/textutil_test [m/textutil.test]",
+				},
+				"Deps": [
+					"m/greet [m/textutil.test]",
+					"m/textutil [m/textutil.test]",
+					"m/textutil_test [m/textutil.test]",
+					"runtime",
+					"testing",
+				],
+				"DefaultGODEBUG": "a=1",
+			}),
+			"testing": this.Standard("testing", {}),
+			"runtime": this.Standard("runtime", {}),
+		}
+	}
+
+	Test_Variants() {
+		var plan = GoPlanner.new(this.Config()).Plan(this.TestPackages())
+
+		// The package under test, with its test files
+		var underTest = this.Find(plan, "Compile m/textutil [m/textutil.test]")
+		Assert.ListEqual(
+			["-o", "/out/obj/m,textutil@m,textutil.test.a", "-trimpath", "/out/obj/=>", "-p", "m/textutil"],
+			underTest.Arguments[0..5])
+		Assert.ListEqual(["./textutil.go", "./textutil_test.go"], underTest.Arguments[-2..-1])
+
+		// A dependent package recompiled against it
+		var recompiled = this.Find(plan, "Compile m/greet [m/textutil.test]")
+		Assert.Equal("m/greet", recompiled.Arguments[5])
+		Assert.Equal(
+			"# import config\npackagefile m/textutil=/out/obj/m,textutil@m,textutil.test.a\n",
+			this.Find(plan, "WriteFile [/out/obj/m,greet@m,textutil.test.importcfg]").Arguments[1])
+		Assert.ListEqual(
+			["/src/greet/greet.go", "/out/obj/m,greet@m,textutil.test.importcfg", "/out/obj/m,textutil@m,textutil.test.a"],
+			recompiled.DeclaredInput)
+
+		// The plain packages are still built for everyone else
+		Assert.Equal("/out/obj/m,greet.a", this.Find(plan, "Compile m/greet").Arguments[1])
+		Assert.ListEqual(
+			["/src/greet/greet.go", "/out/obj/m,greet.importcfg", "/out/obj/m,textutil.a"],
+			this.Find(plan, "Compile m/greet").DeclaredInput)
+
+		// The external test package
+		var external = this.Find(plan, "Compile m/textutil_test [m/textutil.test]")
+		Assert.Equal("m/textutil_test", external.Arguments[5])
+		Assert.Equal("/out/obj/m,textutil_test@m,textutil.test.a", external.Arguments[1])
+
+		// The generated test main is copied out of the Go cache, only when it differs
+		var copy = this.Find(plan, "Copy test main m/textutil.test")
+		Assert.Equal("/bin/sh", copy.Executable)
+		Assert.ListEqual(
+			[
+				"-c", "cmp -s \"$1\" \"$2\" || cp \"$1\" \"$2\"", "sh",
+				"/out/gocache-list/8f/8f85-d",
+				"/out/testmain/m,textutil.test.go",
+			],
+			copy.Arguments)
+		Assert.ListEqual(["/out/gocache-list/8f/8f85-d"], copy.DeclaredInput)
+		Assert.ListEqual(["/out/testmain/m,textutil.test.go"], copy.DeclaredOutput)
+
+		var main = this.Find(plan, "Compile m/textutil.test")
+		Assert.ListEqual(
+			[
+				"-o", "/out/obj/m,textutil.test.a",
+				"-trimpath", "/out/testmain/m,textutil.test.go=>_testmain.go;/out/obj/=>",
+				"-p", "main",
+				"-lang=go1.25",
+				"-complete",
+				"-goversion", "go1.27.5",
+				"-c=4",
+				"-nolocalimports",
+				"-importcfg", "/out/obj/m,textutil.test.importcfg",
+				"-pack",
+				"/out/testmain/m,textutil.test.go",
+			],
+			main.Arguments)
+		Assert.Equal("/out/testmain/m,textutil.test.go", main.DeclaredInput[0])
+
+		Assert.Equal(
+			"packagefile m/textutil.test=/out/obj/m,textutil.test.a\n" +
+			"packagefile m/greet=/out/obj/m,greet@m,textutil.test.a\n" +
+			"packagefile m/textutil=/out/obj/m,textutil@m,textutil.test.a\n" +
+			"packagefile m/textutil_test=/out/obj/m,textutil_test@m,textutil.test.a\n" +
+			"packagefile runtime=/out/obj/runtime.a\n" +
+			"packagefile testing=/out/obj/testing.a\n",
+			this.Find(plan, "WriteFile [/out/obj/m,textutil.test.link.importcfg]").Arguments[1])
+
+		var link = this.Find(plan, "Link m/textutil.test")
+		Assert.ListEqual(
+			[
+				"GOROOT=/go",
+				"/go/pkg/tool/linux_amd64/link",
+				"-o", "/out/test/m,textutil.test",
+				"-importcfg", "/out/obj/m,textutil.test.link.importcfg",
+				"-X=runtime.godebugDefault=a=1",
+				"-buildmode=exe",
+				"-X", "testing.testBinary=1",
+				"/out/obj/m,textutil.test.a",
+			],
+			link.Arguments)
+		Assert.ListEqual(
+			[
+				"/out/obj/m,textutil.test.link.importcfg",
+				"/out/obj/m,textutil.test.a",
+				"/out/obj/m,greet@m,textutil.test.a",
+				"/out/obj/m,textutil@m,textutil.test.a",
+				"/out/obj/m,textutil_test@m,textutil.test.a",
+				"/out/obj/runtime.a",
+				"/out/obj/testing.a",
+			],
+			link.DeclaredInput)
+
+		Assert.MapEqual({ "m/textutil": "/out/test/m,textutil.test" }, plan["TestExecutables"])
+		Assert.MapEqual({}, plan["Executables"])
+		// Tests.Run is off
+		Assert.False(this.Has(plan, "Test m/textutil"))
+	}
+
+	Test_MainPackageVariantIsLibrary() {
+		// The tests of a main package: its test variant has the name main but is a library
+		var packages = {
+			"m/app": this.Package("/src/app", "main", { "Deps": ["runtime"] }),
+			"m/app [m/app.test]": this.Package("/src/app", "main", {
+				"ForTest": "m/app",
+				"GoFiles": ["main.go", "main_test.go"],
+				"Imports": ["testing"],
+			}),
+			"m/app.test": this.Package("/src/app", "main", {
+				"GoFiles": ["/out/gocache-list/aa/aa-d"],
+				"Imports": ["m/app [m/app.test]", "testing"],
+				"ImportMap": { "m/app": "m/app [m/app.test]" },
+				"Deps": ["m/app [m/app.test]", "runtime", "testing"],
+			}),
+			"testing": this.Standard("testing", {}),
+			"runtime": this.Standard("runtime", {}),
+		}
+		var plan = GoPlanner.new(this.Config()).Plan(packages)
+
+		var variant = this.Find(plan, "Compile m/app [m/app.test]")
+		Assert.Equal("m/app", variant.Arguments[5])
+		Assert.False(variant.DeclaredInput.contains("/out/obj/runtime.a"))
+		Assert.False(this.Has(plan, "Link m/app [m/app.test]"))
+		Assert.Equal("main", this.Find(plan, "Compile m/app").Arguments[5])
+		Assert.Equal("main", this.Find(plan, "Compile m/app.test").Arguments[5])
+		Assert.MapEqual({ "m/app": "/out/bin/app" }, plan["Executables"])
+		Assert.MapEqual({ "m/app": "/out/test/m,app.test" }, plan["TestExecutables"])
+	}
+
+	Test_Run() {
+		var config = this.Config()
+		config["TestsRun"] = true
+		config["TestsArguments"] = ["-test.short"]
+		config["TestsTimeout"] = "2m"
+		config["TestsEnvironment"] = { "ZED": "last", "ALPHA": "first" }
+		var plan = GoPlanner.new(config).Plan(this.TestPackages())
+
+		var run = this.Find(plan, "Test m/textutil")
+		Assert.Equal("/usr/bin/env", run.Executable)
+		// As `go test`: in the package directory
+		Assert.Equal("/src/textutil/", run.WorkingDirectory)
+		Assert.ListEqual(
+			[
+				"PWD=/src/textutil",
+				"PATH=/go/bin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+				"TMPDIR=/out/test-tmp/m,textutil.test/",
+				"HOME=/out/test-tmp/m,textutil.test/",
+				"ALPHA=first",
+				"ZED=last",
+				"/out/test/m,textutil.test",
+				"-test.paniconexit0",
+				"-test.timeout=2m",
+				"-test.short",
+			],
+			run.Arguments)
+		Assert.ListEqual(["/out/test/m,textutil.test"], run.DeclaredInput)
+		Assert.ListEqual([], run.DeclaredOutput)
+
+		var directories = plan["Operations"][0]
+		Assert.True(directories.Arguments.contains("/out/test-tmp/m,textutil.test/"))
+	}
+
+	Test_SkipRun() {
+		var config = this.Config()
+		config["TestsRun"] = true
+
+		config["TestsSkipRun"] = ["m/textutil"]
+		Assert.False(this.Has(GoPlanner.new(config).Plan(this.TestPackages()), "Test m/textutil"))
+
+		config["TestsSkipRun"] = ["m/..."]
+		Assert.False(this.Has(GoPlanner.new(config).Plan(this.TestPackages()), "Test m/textutil"))
+
+		config["TestsSkipRun"] = ["m/textutil/..."]
+		Assert.False(this.Has(GoPlanner.new(config).Plan(this.TestPackages()), "Test m/textutil"))
+
+		// A prefix of the name is not a prefix of the path
+		config["TestsSkipRun"] = ["m/text/...", "m/textuti", "m/greet"]
+		var plan = GoPlanner.new(config).Plan(this.TestPackages())
+		Assert.True(this.Has(plan, "Test m/textutil"))
+		// Skipped tests are still built
+		config["TestsSkipRun"] = ["m/textutil"]
+		Assert.True(this.Has(GoPlanner.new(config).Plan(this.TestPackages()), "Link m/textutil.test"))
+	}
+
+	ExecutableNames() {
+		var packages = {
+			"m/client/cmd/app": this.Package("/src/client/cmd/app", "main", {}),
+			"m/server/cmd/app": this.Package("/src/server/cmd/app", "main", {}),
+			"m/cmd/tool": this.Package("/src/cmd/tool", "main", {}),
+			"runtime": this.Standard("runtime", {}),
+		}
+
+		// A unique last element is the name; colliding ones fall back to the flat import path
+		var plan = GoPlanner.new(this.Config()).Plan(packages)
+		Assert.MapEqual(
+			{
+				"m/client/cmd/app": "/out/bin/m,client,cmd,app",
+				"m/server/cmd/app": "/out/bin/m,server,cmd,app",
+				"m/cmd/tool": "/out/bin/tool",
+			},
+			plan["Executables"])
+
+		// The recipe can name them
+		var config = this.Config()
+		config["ExecutableNames"] = { "m/client/cmd/app": "client", "m/server/cmd/app": "server" }
+		plan = GoPlanner.new(config).Plan(packages)
+		Assert.MapEqual(
+			{
+				"m/client/cmd/app": "/out/bin/client",
+				"m/server/cmd/app": "/out/bin/server",
+				"m/cmd/tool": "/out/bin/tool",
+			},
+			plan["Executables"])
+		Assert.Equal("/out/bin/client", this.Find(plan, "Link m/client/cmd/app").Arguments[3])
+
+		// Two packages may not end up with the same name
+		config["ExecutableNames"] = { "m/client/cmd/app": "tool" }
+		Assert.Aborts("would both be written to bin/tool") {
+			GoPlanner.new(config).Plan(packages)
+		}
+
+		config["ExecutableNames"] = { "m/missing": "x" }
+		Assert.Aborts("m/missing, which is not a main package") {
+			GoPlanner.new(config).Plan(packages)
+		}
+	}
+
+	ExternalArchives() {
+		var config = this.Config()
+		config["ExternalArchives"] = {
+			"fmt": "/std/obj/fmt.a",
+			"runtime": "/std/obj/runtime.a",
+		}
+		var packages = {
+			"m/cmd/a": this.Package("/src/cmd/a", "main", { "Imports": ["fmt"], "Deps": ["fmt", "runtime"] }),
+			"fmt": this.Standard("fmt", {}),
+			"runtime": this.Standard("runtime", {}),
+		}
+		var plan = GoPlanner.new(config).Plan(packages)
+
+		// Nothing of the standard library is compiled here
+		Assert.False(this.Has(plan, "Compile fmt"))
+		Assert.False(this.Has(plan, "Compile runtime"))
+		Assert.MapEqual({}, plan["StandardArchives"])
+
+		Assert.Equal(
+			"# import config\npackagefile fmt=/std/obj/fmt.a\npackagefile runtime=/std/obj/runtime.a\n",
+			this.Find(plan, "WriteFile [/out/obj/m,cmd,a.importcfg]").Arguments[1])
+		Assert.ListEqual(
+			["/src/cmd/a/main.go", "/out/obj/m,cmd,a.importcfg", "/std/obj/fmt.a", "/std/obj/runtime.a"],
+			this.Find(plan, "Compile m/cmd/a").DeclaredInput)
+		Assert.ListEqual(
+			["/out/obj/m,cmd,a.link.importcfg", "/out/obj/m,cmd,a.a", "/std/obj/fmt.a", "/std/obj/runtime.a"],
+			this.Find(plan, "Link m/cmd/a").DeclaredInput)
+	}
+
+	Directories() {
+		var config = this.Config()
+		config["TestsRun"] = true
+		var packages = this.TestPackages()
+		packages["m/fastsum"] = this.Package("/src/fastsum", "fastsum", { "SFiles": ["sum.s"] })
+		packages["m/cmd/a"] = this.Package("/src/cmd/a", "main", {})
+		var plan = GoPlanner.new(config).Plan(packages)
+
+		var directories = plan["Operations"][0]
+		Assert.Equal("MakeDir [9 directories]", directories.Title)
+		Assert.Equal("/usr/bin/env", directories.Executable)
+		Assert.ListEqual(
+			[
+				"mkdir", "-p",
+				"/out/bin/",
+				"/out/obj/",
+				"/out/obj/m,fastsum.asm/",
+				"/out/obj/symabis-include/",
+				"/out/test-tmp/",
+				"/out/test-tmp/m,textutil.test/",
+				"/out/test/",
+				"/out/testmain/",
+				"/out/tools/",
+			],
+			directories.Arguments)
+		// Only the directories directly below the target are declared
+		Assert.ListEqual(
+			["/out/bin/", "/out/obj/", "/out/test-tmp/", "/out/test/", "/out/testmain/", "/out/tools/"],
+			directories.DeclaredOutput)
+	}
+
+	Validate() {
+		var packages = {
+			"m/bad": this.Package("/src/bad", "bad", { "Error": "no Go files in /src/bad" }),
+			"m/cgo": this.Package("/src/cgo", "cgo", { "CgoFiles": ["c.go"] }),
+			"m/ok": this.Package("/src/ok", "ok", {}),
+		}
+		var fiber = Fiber.new { GoPlanner.new(this.Config()).Plan(packages) }
+		fiber.try()
+		Assert.True(fiber.error.startsWith("Go packages cannot be built:\n"))
+		Assert.True(fiber.error.contains("m/bad: no Go files in /src/bad"))
+		Assert.True(fiber.error.contains("m/cgo: uses cgo, which is not supported"))
+		Assert.False(fiber.error.contains("m/ok"))
+	}
+
+	Deterministic() {
+		// The same packages inserted in another order give the same operations in the same order
+		var config = this.Config()
+		config["TestsRun"] = true
+		var first = this.TestPackages()
+		var second = {}
+		var keys = first.keys.toList
+		for (i in (keys.count - 1)..0) second[keys[i]] = first[keys[i]]
+
+		var a = GoPlanner.new(config).Plan(first)["Operations"]
+		var b = GoPlanner.new(config).Plan(second)["Operations"]
+		Assert.Equal(a.count, b.count)
+		for (i in 0...a.count) {
+			Assert.Equal(a[i].toString, b[i].toString)
+		}
+
+		// No two operations share a command or an output: Soup rejects both
+		var commands = {}
+		var outputs = {}
+		for (operation in a) {
+			var command = operation.WorkingDirectory + " " + operation.CommandLine
+			Assert.False(commands.containsKey(command))
+			commands[command] = true
+			for (output in operation.DeclaredOutput) {
+				Assert.False(outputs.containsKey(output))
+				outputs[output] = true
+			}
+		}
+	}
+}
