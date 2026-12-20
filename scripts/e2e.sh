@@ -186,10 +186,11 @@ step "multi: a new embedded file is picked up"
 printf 'Howdy %%s\n' > "$SAMPLES/multi/greet/templates/zz_e2e.txt"
 must_build multi
 must_run "Load Go packages"
-"$MULTI/bin/a" | grep -q "zz_e2e.txt" || fail "the new embedded file is not in the binary"
+# (grep without -q: it reads everything, so the program is not ended by a closed pipe)
+"$MULTI/bin/a" | grep "zz_e2e.txt" > /dev/null || fail "the new embedded file is not in the binary"
 rm -f "$SAMPLES/multi/greet/templates/zz_e2e.txt"
 must_build multi
-if "$MULTI/bin/a" | grep -q "zz_e2e.txt"; then fail "the removed embedded file is still in the binary"; fi
+if "$MULTI/bin/a" | grep "zz_e2e.txt" > /dev/null; then fail "the removed embedded file is still in the binary"; fi
 expect_output "multi cmd/a after restore" "$("$WORK/go-a")" "$("$MULTI/bin/a")"
 must_build multi
 must_be_idle
@@ -246,7 +247,7 @@ VARIANTS=$(target variants)
 expect_output "variants" "$("$WORK/go-variants")" "$("$VARIANTS/bin/variants")"
 expect_output "variants" "flavor: fancy
 blob: 20261220 (syso)" "$("$VARIANTS/bin/variants")"
-"$WORK/pack" t "$VARIANTS/obj/example.com,variants,blob.a" | grep -q '\.syso$' || fail "the .syso file is not in the archive of its package"
+"$WORK/pack" t "$VARIANTS/obj/example.com,variants,blob.a" | grep '\.syso$' > /dev/null || fail "the .syso file is not in the archive of its package"
 must_build variants
 must_be_idle
 

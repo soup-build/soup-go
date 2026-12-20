@@ -438,6 +438,15 @@ The released Soup client cannot build Go with this extension. The patched client
 11. Monitor: `/dev/`, `/sys/` and `/proc/` are ignored, as are executables deleted while running,
     and a removal matches the recorded path with or without a trailing `/` (`mkdir "x/"`, then
     `rmdir "x"`).
+12. Build runner: operation results are saved as soon as a regenerated graph is loaded and when
+    a build ends with an exception. Without it a build that failed after the graph changed
+    could be followed by one that reported success without running the failed operation
+    (verified: a test that kills itself with `SIGTRAP`, then rewritten to fail, fails the build
+    both times and every time after).
+13. Monitor: a real `SIGTRAP` is delivered to the tracee; `exec` from a program with several
+    threads resets the syscall state and drops the former thread; exited tasks leave the process
+    table (a build no longer ends with "Could be seen if the process is gone"); `openat2` flags
+    are read from `struct open_how`.
 
 ## Soup core: known gaps affecting test-run caching
 
@@ -470,8 +479,10 @@ changed still runs 10 test operations, about a minute instead of a second. The c
   observed inputs only. Checking declared inputs as well would not depend on the monitor seeing
   every access (fix 10 above was such a case).
 - **No blocking.** The Linux monitor records accesses and does not block them: this is tracking,
-  not a sandbox. A test, or any tool, can read and write anywhere the user can. A file it leaves outside the target directory silently becomes an
-  observed output.
+  not a sandbox. A test, or any tool, can read and write anywhere the user can. A file it leaves
+  outside the target directory silently becomes an observed output.
+- **An interrupted build keeps nothing.** After `SIGINT` the next build is correct, and it runs
+  again every operation the interrupted build had finished (measured: 86 of 86 compiles).
 - **Load.** Test operations run in parallel with compiles, under ptrace. A timing-sensitive
   test failed once in a clean cambium build (`server/portalapi`,
   `TestTerminalCreditNeverFollowsExit`) and passed when the build was run again.
